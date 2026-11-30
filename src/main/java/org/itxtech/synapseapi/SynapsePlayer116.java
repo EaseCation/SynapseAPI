@@ -28,7 +28,6 @@ import cn.nukkit.event.inventory.ItemAttackDamageEvent;
 import cn.nukkit.event.player.*;
 import cn.nukkit.inventory.*;
 import cn.nukkit.inventory.ItemUseHand;
-import cn.nukkit.inventory.transaction.CraftingTransaction;
 import cn.nukkit.inventory.transaction.EnchantTransaction;
 import cn.nukkit.inventory.transaction.InventoryTransaction;
 import cn.nukkit.inventory.transaction.RepairItemTransaction;
@@ -389,30 +388,7 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 				}
 
 				if (transactionPacket.isCraftingPart) {
-					try {
-						if (this.craftingTransaction == null) {
-							this.craftingTransaction = new CraftingTransaction(this, actions);
-						} else {
-							for (InventoryAction action : actions) {
-								this.craftingTransaction.addAction(action);
-							}
-						}
-
-						if (this.craftingTransaction.getPrimaryOutput() != null && this.craftingTransaction.canExecute()) {
-							//we get the actions for this in several packets, so we can't execute it until we get the result
-
-							this.craftingTransaction.execute();
-							this.craftingTransaction = null;
-							break;
-						}
-
-						if ((craftingType >> 3) == 0 || craftingType == CRAFTING_STONECUTTER) {
-							break;
-						}
-					} catch (Exception e) {
-						this.getServer().getLogger().logException(e);
-						this.craftingTransaction = null;
-						this.getUIInventory().sendContents(this);
+					if (this.handleLegacyCraftingPart(actions)) {
 						break;
 					}
 				} else if (transactionPacket.isEnchantingPart) {
@@ -449,18 +425,9 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 				}
 
 				if (this.craftingTransaction != null) {
-					if (CraftingTransaction.checkForCraftingPart(actions)) {
-						for (InventoryAction action : actions) {
-							craftingTransaction.addAction(action);
-						}
+					if (this.handlePendingCraftingContinuation(transactionPacket.transactionType, actions)) {
 						return;
 					}
-//					else {
-//						this.server.getLogger().debug("Got unexpected normal inventory action with incomplete crafting transaction from " + this.getName() + ", refusing to execute crafting");
-//						this.removeAllWindows(false);
-//						this.sendAllInventories();
-//						this.craftingTransaction = null;
-//					}
 				} else if (this.enchantTransaction != null) {
 					if (enchantTransaction.checkForEnchantPart(actions)) {
 						for (InventoryAction action : actions) {
