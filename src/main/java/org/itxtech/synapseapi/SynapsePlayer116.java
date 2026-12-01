@@ -130,6 +130,7 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 	private final AttackAttempts inputAttackAttempts;
 
 	private boolean emotedCurrentTick;
+	private boolean javaDerivedSwimming;
 
 	public SynapsePlayer116(SourceInterface interfaz, SynapseEntry synapseEntry, Long clientID, InetSocketAddress socketAddress) {
 		super(interfaz, synapseEntry, clientID, socketAddress);
@@ -1370,6 +1371,10 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 						&& !this.commitReceivedMovement()) {
 					return;
 				}
+				if (this.isJavaClient() && this.isMainThreadInputEnabled()
+						&& !this.syncJavaSwimPose(true)) {
+					return;
+				}
 				// 夹带的库存请求为本帧方块动作的结果登记预测（如挖方块的工具耐久），须先于方块动作处理；
 				// 响应在帧末按最终物品构建。中途因输入状态失效返回时玩家已在退出或转服，残留预测由后续同步处理。
 				ItemStackRequest embeddedItemStackRequest = isServerAuthoritativeInventoryEnabled() ? playerAuthInputPacket.getItemStackRequest() : null;
@@ -2258,6 +2263,30 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 	@Override
 	public boolean isServerAuthoritativeInventoryEnabled() {
 		return SERVER_AUTHORITATIVE_INVENTORY && serverAuthoritativeInventory;
+	}
+
+	boolean isJavaDerivedSwimming() {
+		return this.javaDerivedSwimming;
+	}
+
+	void setJavaDerivedSwimming(boolean value) {
+		this.javaDerivedSwimming = value;
+	}
+
+	boolean hasPendingTeleport() {
+		return this.teleportPosition != null;
+	}
+
+	private boolean syncJavaSwimPose(boolean requireInputContinuation) {
+		return JavaSwimPoseSynchronizer.sync(this, requireInputContinuation);
+	}
+
+	@Override
+	protected void processMovement(int tickDiff) {
+		super.processMovement(tickDiff);
+		if (this.isJavaClient()) {
+			this.syncJavaSwimPose(false);
+		}
 	}
 
 	@Override
