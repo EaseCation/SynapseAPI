@@ -4867,6 +4867,21 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         return USE_SUB_CHUNK_REQUEST && this.protocol >= AbstractProtocol.PROTOCOL_118.getProtocolStart() /*&& (this.isBlobCacheAvailable() || !this.isNetEaseClient())*/;
     }
 
+    protected boolean allowCenterChunkWithoutCache() {
+        if (!CENTER_CHUNK_WITHOUT_CACHE) {
+            return false;
+        }
+        // 1.21.120+（如网易 3.9/3.10 protocol 860/898）尚无独立静态 runtimeId 调色板，回退使用 V1_21_111(_NETEASE)(844)；
+        // 中心区块绕过 Blob Cache 会直接发送旧序号 runtimeId，导致脚下区块方块错乱。
+        if (this.protocol >= AbstractProtocol.PROTOCOL_121_120.getProtocolStart()) {
+            StaticVersion version = this.getBlockVersion();
+            if (version == null || version.getProtocol() != this.protocol) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     @Override
     public void sendChunk(int dimension, int x, int z, int subChunkCount, ChunkCachedData cachedData, DataPacket packet) {
         @Nullable ChunkSendContext chunkContext = this.captureChunkSendContext();
@@ -4885,10 +4900,11 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         long chunkHash = Level.chunkHash(x, z);
         this.usedChunks.put(chunkHash, true);
         this.chunkLoadCount++;
-        boolean centerChunk = !this.isNeedLevelChangeLoadScreen() && CENTER_CHUNK_WITHOUT_CACHE && this.getChunkX() == x && this.getChunkZ() == z;
+        boolean allowCenterWithoutCache = this.allowCenterChunkWithoutCache();
+        boolean centerChunk = !this.isNeedLevelChangeLoadScreen() && allowCenterWithoutCache && this.getChunkX() == x && this.getChunkZ() == z;
 
         if (!this.isSubChunkRequestAvailable()) {
-            if (this.isBlobCacheAvailable() && (!centerChunk || !CENTER_CHUNK_WITHOUT_CACHE) && !this.isBlobCacheDisabled()) {
+            if (this.isBlobCacheAvailable() && (!centerChunk || !allowCenterWithoutCache) && !this.isBlobCacheDisabled()) {
                 ChunkBlobCache blobCache = cachedData.getBlobCache();
                 long[] blobIds;
                 Long2ObjectMap<byte[]> blobs;
@@ -5017,10 +5033,11 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         pk.chunkX = x;
         pk.chunkZ = z;
         pk.dimension = dimension;
+        boolean allowCenterWithoutCache = this.allowCenterChunkWithoutCache();
         if (!this.isSubChunkRequestAvailable()) {
             centerChunk = this.getChunkX() == x && this.getChunkZ() == z;
 
-            if (this.isBlobCacheAvailable() && (!centerChunk || !CENTER_CHUNK_WITHOUT_CACHE) && !this.isBlobCacheDisabled()) {
+            if (this.isBlobCacheAvailable() && (!centerChunk || !allowCenterWithoutCache) && !this.isBlobCacheDisabled()) {
                 ChunkBlobCache blobCache = cachedData.getBlobCache();
                 long[] blobIds;
                 Long2ObjectMap<byte[]> blobs;
@@ -5061,7 +5078,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             if (centerChunk) {
                 this.teleportChunkLoaded = true;
             }
-        } else if (this.isBlobCacheAvailable() && this.isSubModeLevelChunkBlobCacheEnabled() && !(centerChunk = !this.isNeedLevelChangeLoadScreen() && CENTER_CHUNK_WITHOUT_CACHE && this.getChunkX() == x && this.getChunkZ() == z)) {
+        } else if (this.isBlobCacheAvailable() && this.isSubModeLevelChunkBlobCacheEnabled() && !(centerChunk = !this.isNeedLevelChangeLoadScreen() && allowCenterWithoutCache && this.getChunkX() == x && this.getChunkZ() == z)) {
             ChunkBlobCache blobCache = cachedData.getBlobCache();
             long[] ids;
             Long2ObjectMap<byte[]> blobs;
@@ -5126,7 +5143,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
         ChunkBlobCache blobCache = cachedData.getBlobCache();
         int chunkYIndexOffset = level.getHeightRange().getChunkYIndexOffset();
-        boolean centerChunk = !this.isNeedLevelChangeLoadScreen() && CENTER_CHUNK_WITHOUT_CACHE && this.getChunkX() == x && this.getChunkZ() == z;
+        boolean centerChunk = !this.isNeedLevelChangeLoadScreen() && this.allowCenterChunkWithoutCache() && this.getChunkX() == x && this.getChunkZ() == z;
         byte[][] payloads = payload.get(blockVersion);
         // 响应后始终独立同步方块实体；循环会清空请求集合，先保留本次响应的子区块范围
         IntSet sentSubChunks = new IntOpenHashSet(requests);
@@ -5229,7 +5246,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         assert packetCache != null;
         ChunkBlobCache blobCache = cachedData.getBlobCache();
         int chunkYIndexOffset = level.getHeightRange().getChunkYIndexOffset();
-        boolean centerChunk = !this.isNeedLevelChangeLoadScreen() && CENTER_CHUNK_WITHOUT_CACHE && this.getChunkX() == x && this.getChunkZ() == z;
+        boolean centerChunk = !this.isNeedLevelChangeLoadScreen() && this.allowCenterChunkWithoutCache() && this.getChunkX() == x && this.getChunkZ() == z;
         BatchPacket[] packets = packetCache.getSubChunkPackets(blockVersion);
         SubChunkPacket[] packetsUncompressed = packetCache.getSubChunkPacketsUncompressed(blockVersion);
         // 响应后始终独立同步方块实体；循环会清空请求集合，先保留本次响应的子区块范围
