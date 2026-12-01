@@ -61,12 +61,12 @@ public class TextPacket126 extends Packet126 {
         switch (bodyType) {
             case BODY_TYPE_MESSAGE_ONLY:
                 this.type = (byte) this.getByte();
-                this.message = this.getString(MAX_MESSAGE_LENGTH, true);
+                this.message = this.getString(MAX_MESSAGE_LENGTH);
                 break;
             case BODY_TYPE_AUTHOR_AND_MESSAGE:
                 this.type = (byte) this.getByte();
                 this.primaryName = this.getString(MAX_AUTHOR_LENGTH);
-                this.message = this.getString(MAX_MESSAGE_LENGTH, true);
+                this.message = this.getString(MAX_MESSAGE_LENGTH);
 
                 if (neteaseMode) {
                     this.parameters = this.getArray(new String[0], BinaryStream::getString, MAX_PARAMETER_NETEASE);
@@ -75,9 +75,11 @@ public class TextPacket126 extends Packet126 {
                 break;
             case BODY_TYPE_MESSAGE_AND_PARAMS:
                 this.type = (byte) this.getByte();
-                this.message = this.getString(MAX_MESSAGE_LENGTH, true);
+                this.message = this.getString(MAX_MESSAGE_LENGTH);
                 this.parameters = this.getArray(new String[0], BinaryStream::getString, neteaseMode ? MAX_PARAMETER_NETEASE : MAX_PARAMETER);
                 break;
+            default:
+                throw new IllegalArgumentException("Unknown TextPacket body type: " + bodyType);
         }
 
         this.sendersXUID = this.getString(MAX_XUID_LENGTH);

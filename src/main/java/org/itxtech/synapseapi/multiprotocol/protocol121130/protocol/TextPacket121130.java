@@ -30,8 +30,13 @@ public class TextPacket121130 extends Packet121130 {
     public static final byte BODY_TYPE_AUTHOR_AND_MESSAGE = 1;
     public static final byte BODY_TYPE_MESSAGE_AND_PARAMS = 2;
 
+    private static final int MAX_BODY_MAGIC_LENGTH = 64;
+    private static final int MAX_MESSAGE_LENGTH = 65536;
+    private static final int MAX_AUTHOR_LENGTH = 256;
     private static final int MAX_PARAMETER = 4;
     private static final int MAX_PARAMETER_NETEASE = 12;
+    private static final int MAX_XUID_LENGTH = 64;
+    private static final int MAX_PLATFORM_ID_LENGTH = 256;
 
     public boolean isLocalized;
 
@@ -50,6 +55,12 @@ public class TextPacket121130 extends Packet121130 {
         return NETWORK_ID;
     }
 
+    private void skipBodyMagicStrings(int count) {
+        for (int i = 0; i < count; i++) {
+            this.skip(this.getUnsignedVarInt(MAX_BODY_MAGIC_LENGTH));
+        }
+    }
+
     @Override
     public void decode() {
         this.isLocalized = this.getBoolean();
@@ -57,15 +68,15 @@ public class TextPacket121130 extends Packet121130 {
         int bodyType = this.getByte();
         switch (bodyType) {
             case BODY_TYPE_MESSAGE_ONLY:
-                this.skip(BODY_MAGIC_MESSAGE_ONLY.length);
+                this.skipBodyMagicStrings(6);
                 this.type = (byte) this.getByte();
-                this.message = this.getString(true);
+                this.message = this.getString(MAX_MESSAGE_LENGTH);
                 break;
             case BODY_TYPE_AUTHOR_AND_MESSAGE:
-                this.skip(BODY_MAGIC_AUTHOR_AND_MESSAGE.length);
+                this.skipBodyMagicStrings(3);
                 this.type = (byte) this.getByte();
-                this.primaryName = this.getString();
-                this.message = this.getString(true);
+                this.primaryName = this.getString(MAX_AUTHOR_LENGTH);
+                this.message = this.getString(MAX_MESSAGE_LENGTH);
 
                 if (neteaseMode) {
                     this.parameters = this.getArray(new String[0], BinaryStream::getString, MAX_PARAMETER_NETEASE);
@@ -73,16 +84,18 @@ public class TextPacket121130 extends Packet121130 {
 
                 break;
             case BODY_TYPE_MESSAGE_AND_PARAMS:
-                this.skip(BODY_MAGIC_MESSAGE_AND_PARAMS.length);
+                this.skipBodyMagicStrings(3);
                 this.type = (byte) this.getByte();
-                this.message = this.getString(true);
+                this.message = this.getString(MAX_MESSAGE_LENGTH);
                 this.parameters = this.getArray(new String[0], BinaryStream::getString, neteaseMode ? MAX_PARAMETER_NETEASE : MAX_PARAMETER);
                 break;
+            default:
+                throw new IllegalArgumentException("Unknown TextPacket body type: " + bodyType);
         }
 
-        this.sendersXUID = this.getString();
-        this.platformIdString = this.getString();
-        this.filteredMessage = this.getOptional(BinaryStream::getString);
+        this.sendersXUID = this.getString(MAX_XUID_LENGTH);
+        this.platformIdString = this.getString(MAX_PLATFORM_ID_LENGTH);
+        this.filteredMessage = this.getOptional(stream -> stream.getString(MAX_MESSAGE_LENGTH));
     }
 
     @Override
