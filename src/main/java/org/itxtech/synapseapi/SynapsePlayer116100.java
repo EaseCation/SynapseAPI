@@ -247,6 +247,13 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
     private byte skinHack; // 1.19.62
 
     protected int clientMaxViewDistance = -1;
+    private boolean chunkPublisherSent;
+    private int lastChunkPublisherChunkX;
+    private int lastChunkPublisherChunkZ;
+    private int lastChunkPublisherRadius;
+    private int lastChunkPublisherDimension;
+    @Nullable
+    private Level lastChunkPublisherLevel;
 
     protected boolean allowAimAssist;
     protected String aimAssistPresetId = "";
@@ -5555,7 +5562,25 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
     @Override
     protected void onDimensionChangeSuccess() {
+        this.resetChunkPublisherUpdateCache();
 //        log.info("dimension change success: {}", this);
+    }
+
+    @Override
+    protected boolean switchLevel(Level targetLevel) {
+        this.resetChunkPublisherUpdateCache();
+        return super.switchLevel(targetLevel);
+    }
+
+    @Override
+    protected void respawn() {
+        this.resetChunkPublisherUpdateCache();
+        super.respawn();
+    }
+
+    protected void resetChunkPublisherUpdateCache() {
+        this.chunkPublisherSent = false;
+        this.lastChunkPublisherLevel = null;
     }
 
     @Override
@@ -5712,12 +5737,32 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
     @Override
     protected void noticeChunkPublisherUpdate() {
+        int chunkX = getChunkX();
+        int chunkZ = getChunkZ();
+        int radius = getViewDistance() << 4;
+        int dimension = getDummyDimension();
+        Level currentLevel = this.level;
+        if (this.chunkPublisherSent
+                && this.lastChunkPublisherChunkX == chunkX
+                && this.lastChunkPublisherChunkZ == chunkZ
+                && this.lastChunkPublisherRadius == radius
+                && this.lastChunkPublisherDimension == dimension
+                && this.lastChunkPublisherLevel == currentLevel) {
+            return;
+        }
+        this.chunkPublisherSent = true;
+        this.lastChunkPublisherChunkX = chunkX;
+        this.lastChunkPublisherChunkZ = chunkZ;
+        this.lastChunkPublisherRadius = radius;
+        this.lastChunkPublisherDimension = dimension;
+        this.lastChunkPublisherLevel = currentLevel;
+
         if (isNetEaseClient() && getProtocol() >= AbstractProtocol.PROTOCOL_118_30_NE.getProtocolStart()) {
             NetworkChunkPublisherUpdatePacket11830NE packet = new NetworkChunkPublisherUpdatePacket11830NE();
             packet.x = getFloorX();
             packet.y = getFloorY();
             packet.z = getFloorZ();
-            packet.radius = getViewDistance() << 4;
+            packet.radius = radius;
             packet.neteaseMode = isNetEaseClient();
             dataPacket(packet);
             return;
@@ -5732,7 +5777,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         packet.x = getFloorX();
         packet.y = getFloorY();
         packet.z = getFloorZ();
-        packet.radius = getViewDistance() << 4;
+        packet.radius = radius;
         dataPacket(packet);
     }
 
