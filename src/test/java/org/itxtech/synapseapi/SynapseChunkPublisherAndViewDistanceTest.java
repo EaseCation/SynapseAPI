@@ -5,6 +5,7 @@ import cn.nukkit.block.Block;
 import cn.nukkit.item.Item;
 import cn.nukkit.network.Compressor;
 import cn.nukkit.level.Dimension;
+import cn.nukkit.level.GlobalBlockPaletteInterface.StaticVersion;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.format.generic.ChunkBlobCache;
 import cn.nukkit.level.format.generic.ChunkCachedData;
@@ -167,6 +168,66 @@ class SynapseChunkPublisherAndViewDistanceTest {
         assertArrayEquals(new byte[]{9, 8, 7}, sentChunk.data);
     }
 
+    @Test
+    void netease860And898KeepBlobCacheEnabledOnCenterChunkInBothCachedAndUncachedPaths() {
+        for (int proto : new int[]{AbstractProtocol.PROTOCOL_121_124.getProtocolStart(), AbstractProtocol.PROTOCOL_121_130.getProtocolStart()}) {
+            Server server = mock(Server.class);
+            Level level = mock(Level.class);
+            when(level.getChunkEntities(anyInt(), anyInt())).thenReturn(Collections.emptyMap());
+
+            List<DataPacket> sent = new ArrayList<>();
+            ProbePlayer116100 player = createPlayer(server, level, sent);
+            player.setProtocolAndBlockVersion(proto, StaticVersion.fromProtocol(proto, true));
+            player.x = 32.5; // chunkX = 2
+            player.y = 64.0;
+            player.z = 48.5; // chunkZ = 3
+            player.setInitialRadii(12, 12);
+            player.clientCacheTrack = new Long2ObjectOpenHashMap<>();
+            doReturn(true).when(player).isNetEaseClient();
+            doReturn(true).when(player).isBlobCacheAvailable();
+            doReturn(false).when(player).isBlobCacheDisabled();
+            doReturn(false).when(player).isSubChunkRequestAvailable();
+            doReturn(false).when(player).isNeedLevelChangeLoadScreen();
+            doReturn(false).when(player).isMainThreadInputEnabled();
+
+            ChunkBlobCache blobCache = new ChunkBlobCache(
+                    new long[]{111L, 222L},
+                    new Long2ObjectOpenHashMap<>(Collections.singletonMap(111L, new byte[]{1, 2})),
+                    new long[]{111L, 222L},
+                    new Long2ObjectOpenHashMap<>(Collections.singletonMap(111L, new byte[]{1, 2})),
+                    new byte[]{3},
+                    new byte[0],
+                    new byte[0][]
+            );
+            ChunkCachedData cachedData = new ChunkCachedData(4, new byte[0], new byte[0][], new boolean[0], blobCache, null, 1L);
+            cn.nukkit.network.protocol.LevelChunkPacket12060 cachedPacket = new cn.nukkit.network.protocol.LevelChunkPacket12060();
+            cachedPacket.data = new byte[]{9, 8, 7};
+
+            // Cached 6-arg path
+            player.sendChunk(0, 2, 3, 4, cachedData, cachedPacket);
+            LevelChunkPacket sentCached = sent.stream()
+                    .filter(p -> p instanceof LevelChunkPacket)
+                    .map(p -> (LevelChunkPacket) p)
+                    .findFirst()
+                    .orElseThrow();
+            assertTrue(sentCached.cacheEnabled,
+                    "NetEase protocol " + proto + " must keep blob cache enabled even on center chunk (cached path)");
+            assertArrayEquals(new byte[]{3}, sentCached.data);
+
+            // Uncached 7-arg path
+            sent.clear();
+            player.sendChunk(0, 2, 3, 4, cachedData, new byte[]{9, 8, 7}, new byte[0]);
+            LevelChunkPacket sentUncached = sent.stream()
+                    .filter(p -> p instanceof LevelChunkPacket)
+                    .map(p -> (LevelChunkPacket) p)
+                    .findFirst()
+                    .orElseThrow();
+            assertTrue(sentUncached.cacheEnabled,
+                    "NetEase protocol " + proto + " must keep blob cache enabled even on center chunk (uncached path)");
+            assertArrayEquals(new byte[]{3}, sentUncached.data);
+        }
+    }
+
     static class ProbePlayer116100 extends SynapsePlayer116100 {
         int hysteresis;
         int maxRadiusOverride = -1;
@@ -185,6 +246,11 @@ class SynapseChunkPublisherAndViewDistanceTest {
             this.transferDimension = -1;
             this.usedChunks = new Long2BooleanOpenHashMap();
             this.loadQueue = new Long2IntOpenHashMap();
+        }
+
+        void setProtocolAndBlockVersion(int proto, StaticVersion version) {
+            this.protocol = proto;
+            this.blockVersion = version;
         }
 
         void setInitialRadii(int chunkRadius, int viewDistance) {
