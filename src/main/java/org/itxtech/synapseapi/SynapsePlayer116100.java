@@ -3025,6 +3025,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 this.clientMaxViewDistance = Math.max(this.viewDistance, Mth.clamp(requestChunkRadiusPacket.maxRadius, 4, 96));
                 int requestedRadius = Math.min(this.viewDistance, this.getMaxViewDistance());
 
+                int oldRadius = this.chunkRadius;
                 // 玩家已登录后主动改变视距时触发事件
                 PlayerChunkRadiusRequestEvent event = new PlayerChunkRadiusRequestEvent(this, this.chunkRadius, requestedRadius);
                 this.server.getPluginManager().callEvent(event);
@@ -3040,6 +3041,10 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                     ChunkRadiusUpdatedPacket chunkRadiusUpdatePacket = new ChunkRadiusUpdatedPacket();
                     chunkRadiusUpdatePacket.radius = this.chunkRadius;
                     this.dataPacket(chunkRadiusUpdatePacket);
+                    if (this.chunkRadius != oldRadius) {
+                        this.noticeChunkPublisherUpdate();
+                        this.requestChunkOrder();
+                    }
                 }
 
                 break;
@@ -4883,7 +4888,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         boolean centerChunk = !this.isNeedLevelChangeLoadScreen() && CENTER_CHUNK_WITHOUT_CACHE && this.getChunkX() == x && this.getChunkZ() == z;
 
         if (!this.isSubChunkRequestAvailable()) {
-            if (this.isBlobCacheAvailable() && !this.isBlobCacheDisabled()) {
+            if (this.isBlobCacheAvailable() && (!centerChunk || !CENTER_CHUNK_WITHOUT_CACHE) && !this.isBlobCacheDisabled()) {
                 ChunkBlobCache blobCache = cachedData.getBlobCache();
                 long[] blobIds;
                 Long2ObjectMap<byte[]> blobs;
@@ -5481,11 +5486,11 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 */
 
     public boolean isSubChunkBlobCacheEnabled() {
-        return true;
+        return !this.isBlobCacheDisabled();
     }
 
     public boolean isSubModeLevelChunkBlobCacheEnabled() {
-        return true;
+        return !this.isBlobCacheDisabled();
     }
 
     protected boolean handleSubChunkRequest(int dimension, int subChunkX, int subChunkY, int subChunkZ) {
@@ -5739,7 +5744,9 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
     protected void noticeChunkPublisherUpdate() {
         int chunkX = getChunkX();
         int chunkZ = getChunkZ();
-        int radius = getViewDistance() << 4;
+        int centerX = (chunkX << 4) + 8;
+        int centerZ = (chunkZ << 4) + 8;
+        int radius = Math.min(Player.MAX_VIEW_DISTANCE, this.getViewDistance() + Math.max(0, this.getChunkUnloadHysteresis()) + 2) << 4;
         int dimension = getDummyDimension();
         Level currentLevel = this.level;
         if (this.chunkPublisherSent
@@ -5759,9 +5766,9 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
         if (isNetEaseClient() && getProtocol() >= AbstractProtocol.PROTOCOL_118_30_NE.getProtocolStart()) {
             NetworkChunkPublisherUpdatePacket11830NE packet = new NetworkChunkPublisherUpdatePacket11830NE();
-            packet.x = getFloorX();
+            packet.x = centerX;
             packet.y = getFloorY();
-            packet.z = getFloorZ();
+            packet.z = centerZ;
             packet.radius = radius;
             packet.neteaseMode = isNetEaseClient();
             dataPacket(packet);
@@ -5774,9 +5781,9 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         }
 
         NetworkChunkPublisherUpdatePacket11920 packet = new NetworkChunkPublisherUpdatePacket11920();
-        packet.x = getFloorX();
+        packet.x = centerX;
         packet.y = getFloorY();
-        packet.z = getFloorZ();
+        packet.z = centerZ;
         packet.radius = radius;
         dataPacket(packet);
     }
@@ -6694,6 +6701,10 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
     @Override
     public boolean setViewDistance(int distance) {
+        int maxView = this.getMaxViewDistance();
+        if (maxView > 0 && distance > maxView) {
+            distance = maxView;
+        }
         if (clientMaxViewDistance != -1) {
             if (distance > clientMaxViewDistance) {
                 distance = clientMaxViewDistance;
@@ -6710,6 +6721,8 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         ChunkRadiusUpdatedPacket pk = new ChunkRadiusUpdatedPacket();
         pk.radius = viewDistance;
         this.dataPacket(pk);
+        this.noticeChunkPublisherUpdate();
+        this.requestChunkOrder();
         return true;
     }
 
