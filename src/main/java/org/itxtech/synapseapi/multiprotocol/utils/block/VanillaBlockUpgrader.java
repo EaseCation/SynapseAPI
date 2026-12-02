@@ -33,6 +33,9 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 
 import static cn.nukkit.GameVersion.*;
@@ -45,6 +48,9 @@ public final class VanillaBlockUpgrader {
     private static final Map<GameVersion, List<BlockUpgradeSchema>> RUNTIME_MAPPING_SCHEMAS = new EnumMap<>(GameVersion.class);
     private static final List<BlockUpgradeSchema> UPGRADE_SCHEMAS = new ObjectArrayList<>();
     private static int CURRENT_VERSION;
+    private static final int MAX_WARNED_UNSUPPORTED_VERSIONS = 256;
+    private static final Set<Integer> WARNED_UNSUPPORTED_VERSIONS = ConcurrentHashMap.newKeySet();
+    private static final AtomicBoolean WARNED_UNSUPPORTED_VERSION_OVERFLOW = new AtomicBoolean(false);
 
     /**
      * 1.12.0 to 1.18.0 (block version 1.16.210.3)
@@ -52,6 +58,22 @@ public final class VanillaBlockUpgrader {
     private static final Map<String, BlockData[]> LEGACY_TO_CURRENT = new Object2ObjectOpenHashMap<>();
 
     private static final Gson GSON = new Gson();
+
+    private static void warnUnsupportedBlockstateVersion(int version) {
+        if (WARNED_UNSUPPORTED_VERSIONS.contains(version)) {
+            return;
+        }
+        if (WARNED_UNSUPPORTED_VERSIONS.size() >= MAX_WARNED_UNSUPPORTED_VERSIONS) {
+            if (WARNED_UNSUPPORTED_VERSION_OVERFLOW.compareAndSet(false, true)) {
+                log.warn("Too many distinct unsupported blockstate versions (>{}), suppressing further warnings (latest: {})",
+                        MAX_WARNED_UNSUPPORTED_VERSIONS, version);
+            }
+            return;
+        }
+        if (WARNED_UNSUPPORTED_VERSIONS.add(version)) {
+            log.warn("Unsupported blockstate version: {} (further warnings for this version will be suppressed)", version);
+        }
+    }
 
     public static int getCurrentVersion() {
         return CURRENT_VERSION;
@@ -88,7 +110,7 @@ public final class VanillaBlockUpgrader {
         int version = tag.getInt("version");
         if (version > CURRENT_VERSION) {
 //        if (version > ALLOWED_VERSION) {
-            log.warn("Unsupported blockstate version: {}", version);
+            warnUnsupportedBlockstateVersion(version);
             return;
         }
 

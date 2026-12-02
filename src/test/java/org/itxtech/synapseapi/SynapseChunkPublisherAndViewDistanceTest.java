@@ -126,6 +126,47 @@ class SynapseChunkPublisherAndViewDistanceTest {
     }
 
     @Test
+    void setViewDistanceNeverExceedsClientRequestedViewDistanceEvenWhenClientMaxIsHigher() {
+        Server server = mock(Server.class);
+        Level level = mock(Level.class);
+        when(server.getViewDistance()).thenReturn(8);
+
+        List<DataPacket> sent = new ArrayList<>();
+        ProbePlayer116100 player = createPlayer(server, level, sent);
+        player.x = 16.2;
+        player.y = 70.0;
+        player.z = 0.4;
+        // 客户端真实渲染视距为 4（如 gfx_viewdistance=64），硬件滑块上限为 16
+        player.setInitialRadii(4, 4);
+        player.clientMaxViewDistance = 16;
+        player.maxRadiusOverride = 14;
+        player.hysteresis = 2;
+
+        assertFalse(player.setViewDistance(12),
+                "setViewDistance(12) must clamp to client requested viewDistance=4 rather than clientMaxViewDistance=16");
+        assertEquals(4, player.getViewDistance());
+        assertTrue(sent.isEmpty());
+
+        // 若客户端请求视距为 6、当前 chunkRadius 为 4，调用 setViewDistance(12) 应只抬升到 6
+        player.setInitialRadii(4, 6);
+        assertTrue(player.setViewDistance(12));
+        assertEquals(6, player.getViewDistance());
+        assertEquals(2, sent.size());
+        ChunkRadiusUpdatedPacket radiusPk = assertInstanceOf(ChunkRadiusUpdatedPacket.class, sent.get(0));
+        assertEquals(6, radiusPk.radius);
+        NetworkChunkPublisherUpdatePacket11920 pubPk = assertInstanceOf(NetworkChunkPublisherUpdatePacket11920.class, sent.get(1));
+        assertEquals((6 + 2 + 2) << 4, pubPk.radius);
+
+        // 客户端首包未到达、viewDistance 尚未初始化（<=0）时，不误坍缩到 4
+        sent.clear();
+        player.setInitialRadii(5, 0);
+        player.clientMaxViewDistance = -1;
+        player.maxRadiusOverride = 10;
+        assertTrue(player.setViewDistance(8));
+        assertEquals(8, player.getViewDistance());
+    }
+
+    @Test
     void cachedSendChunkRespectsCenterChunkWithoutCacheGuard() {
         Server server = mock(Server.class);
         Level level = mock(Level.class);

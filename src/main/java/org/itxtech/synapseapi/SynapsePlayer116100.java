@@ -3589,34 +3589,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                     break;
                 }
                 ClientCacheBlobStatusPacket12630 pk = (ClientCacheBlobStatusPacket12630) packet;
-
-                ClientCacheMissResponsePacket112 responsePk = new ClientCacheMissResponsePacket112();
-                for (long id : pk.missSet) {
-                    BlobTrack track = clientCacheTrack.get(id);
-                    if (track != null) {
-                        responsePk.blobs.put(id, track.getBlob());
-                        clientChunkLoadCount += track.refCnt();
-                        clientCacheTrack.remove(id);
-                    }
-
-                    if (id == teleportChunkBlobHash) {
-                        teleportChunkLoaded = true;
-                    }
-                }
-                dataPacket(responsePk);
-
-                for (long id : pk.hitSet) {
-                    BlobTrack track = clientCacheTrack.remove(id);
-                    if (track != null) {
-                        clientChunkLoadCount += track.refCnt();
-                    }
-
-                    if (id == teleportChunkBlobHash) {
-                        teleportChunkLoaded = true;
-                    }
-                }
-
-                sendQueuedChunk = true;
+                this.handleClientCacheBlobStatus(pk.missSet, pk.hitSet, true);
                 break;
             case ProtocolInfo.PLAYER_TOGGLE_CRAFTER_SLOT_REQUEST_PACKET:
                 if (!callPacketReceiveEvent(packet)) break;
@@ -4887,8 +4860,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 ObjectIterator<Long2ObjectMap.Entry<byte[]>> iter = Long2ObjectMaps.fastIterator(blobs);
                 while (iter.hasNext()) {
                     Long2ObjectMap.Entry<? extends byte[]> entry = iter.next();
-                    long hash = entry.getLongKey();
-                    clientCacheTrack.put(hash, new BlobTrack(hash, entry.getValue()));
+                    this.trackClientCacheBlob(entry.getLongKey(), entry.getValue());
                 }
 
                 LevelChunkPacket pk = createLevelChunkPacket();
@@ -4935,7 +4907,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             }
 
             long hash = ids[ids.length - 1]; // biome
-            this.clientCacheTrack.put(hash, new BlobTrack(hash, blobs.get(hash)));
+            this.trackClientCacheBlob(hash, blobs.get(hash));
 
             LevelChunkPacket pk = createLevelChunkPacket();
             pk.chunkX = x;
@@ -5020,8 +4992,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 ObjectIterator<Long2ObjectMap.Entry<byte[]>> iter = Long2ObjectMaps.fastIterator(blobs);
                 while (iter.hasNext()) {
                     Long2ObjectMap.Entry<? extends byte[]> entry = iter.next();
-                    long hash = entry.getLongKey();
-                    clientCacheTrack.put(hash, new BlobTrack(hash, entry.getValue()));
+                    this.trackClientCacheBlob(entry.getLongKey(), entry.getValue());
                 }
 
                 pk.subChunkCount = subChunkCount;
@@ -5059,7 +5030,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             }
 
             long hash = ids[ids.length - 1]; // biome
-            this.clientCacheTrack.put(hash, new BlobTrack(hash, blobs.get(hash)));
+            this.trackClientCacheBlob(hash, blobs.get(hash));
 
             pk.subChunkCount = LevelChunkPacket.CLIENT_REQUEST_TRUNCATED_COLUMN_FAKE_COUNT;
             pk.subChunkRequestLimit = subChunkCount;
@@ -5164,7 +5135,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 }
 
                 long hash = ids[index];
-                this.clientCacheTrack.put(hash, new BlobTrack(hash, blobs.get(hash)));
+                this.trackClientCacheBlob(hash, blobs.get(hash));
 
                 pk.data = blobCache.getSubChunkPayloads()[index];
                 pk.blobId = hash;
@@ -5285,7 +5256,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 }
 
                 long hash = ids[index];
-                this.clientCacheTrack.put(hash, new BlobTrack(hash, blobs.get(hash)));
+                this.trackClientCacheBlob(hash, blobs.get(hash));
 
                 SubChunkPacket pk = this.createSubChunkPacket();
                 pk.dimension = dimension;
@@ -6690,21 +6661,22 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         if (maxView > 0 && distance > maxView) {
             distance = maxView;
         }
-        if (clientMaxViewDistance != -1) {
-            if (distance > clientMaxViewDistance) {
-                distance = clientMaxViewDistance;
-            }
-        } else if (distance > viewDistance) {
-            distance = viewDistance;
+        // 必须同时受客户端实际请求的 viewDistance 钳制：
+        // 1.19.80+ 的 clientMaxViewDistance 只是硬件滑块上限，绝不能把 chunkRadius 推高到超过客户端真实渲染视距。
+        if (this.viewDistance > 0 && distance > this.viewDistance) {
+            distance = this.viewDistance;
         }
-        int viewDistance = Math.max(4, distance);
-        if (this.chunkRadius == viewDistance) {
+        if (this.clientMaxViewDistance != -1 && distance > this.clientMaxViewDistance) {
+            distance = this.clientMaxViewDistance;
+        }
+        int targetRadius = Math.max(4, distance);
+        if (this.chunkRadius == targetRadius) {
             return false;
         }
-        this.chunkRadius = viewDistance;
+        this.chunkRadius = targetRadius;
 
         ChunkRadiusUpdatedPacket pk = new ChunkRadiusUpdatedPacket();
-        pk.radius = viewDistance;
+        pk.radius = targetRadius;
         this.dataPacket(pk);
         this.noticeChunkPublisherUpdate();
         this.requestChunkOrder();
