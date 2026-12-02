@@ -246,6 +246,13 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
     private byte skinHack; // 1.19.62
 
     protected int clientMaxViewDistance = -1;
+    private boolean chunkPublisherSent;
+    private int lastChunkPublisherChunkX;
+    private int lastChunkPublisherChunkZ;
+    private int lastChunkPublisherRadius;
+    private int lastChunkPublisherDimension;
+    @Nullable
+    private Level lastChunkPublisherLevel;
 
     protected boolean allowAimAssist;
     protected String aimAssistPresetId = "";
@@ -3017,6 +3024,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 this.clientMaxViewDistance = Math.max(this.viewDistance, Mth.clamp(requestChunkRadiusPacket.maxRadius, 4, 96));
                 int requestedRadius = Math.min(this.viewDistance, this.getMaxViewDistance());
 
+                int oldRadius = this.chunkRadius;
                 // 玩家已登录后主动改变视距时触发事件
                 PlayerChunkRadiusRequestEvent event = new PlayerChunkRadiusRequestEvent(this, this.chunkRadius, requestedRadius);
                 this.server.getPluginManager().callEvent(event);
@@ -3032,6 +3040,10 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                     ChunkRadiusUpdatedPacket chunkRadiusUpdatePacket = new ChunkRadiusUpdatedPacket();
                     chunkRadiusUpdatePacket.radius = this.chunkRadius;
                     this.dataPacket(chunkRadiusUpdatePacket);
+                    if (this.chunkRadius != oldRadius) {
+                        this.noticeChunkPublisherUpdate();
+                        this.requestChunkOrder();
+                    }
                 }
 
                 break;
@@ -4823,6 +4835,21 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         return USE_SUB_CHUNK_REQUEST && this.protocol >= AbstractProtocol.PROTOCOL_118.getProtocolStart() /*&& (this.isBlobCacheAvailable() || !this.isNetEaseClient())*/;
     }
 
+    protected boolean allowCenterChunkWithoutCache() {
+        if (!CENTER_CHUNK_WITHOUT_CACHE) {
+            return false;
+        }
+        // 1.21.120+（如网易 3.9/3.10 protocol 860/898）尚无独立静态 runtimeId 调色板，回退使用 V1_21_111(_NETEASE)(844)；
+        // 中心区块绕过 Blob Cache 会直接发送旧序号 runtimeId，导致脚下区块方块错乱。
+        if (this.protocol >= AbstractProtocol.PROTOCOL_121_120.getProtocolStart()) {
+            StaticVersion version = this.getBlockVersion();
+            if (version == null || version.getProtocol() != this.protocol) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     @Override
     public void sendChunk(int dimension, int x, int z, int subChunkCount, ChunkCachedData cachedData, DataPacket packet) {
         @Nullable ChunkSendContext chunkContext = this.captureChunkSendContext();
@@ -4841,10 +4868,11 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         long chunkHash = Level.chunkHash(x, z);
         this.usedChunks.put(chunkHash, true);
         this.chunkLoadCount++;
-        boolean centerChunk = !this.isNeedLevelChangeLoadScreen() && CENTER_CHUNK_WITHOUT_CACHE && this.getChunkX() == x && this.getChunkZ() == z;
+        boolean allowCenterWithoutCache = this.allowCenterChunkWithoutCache();
+        boolean centerChunk = !this.isNeedLevelChangeLoadScreen() && allowCenterWithoutCache && this.getChunkX() == x && this.getChunkZ() == z;
 
         if (!this.isSubChunkRequestAvailable()) {
-            if (this.isBlobCacheAvailable() && !this.isBlobCacheDisabled()) {
+            if (this.isBlobCacheAvailable() && (!centerChunk || !allowCenterWithoutCache) && !this.isBlobCacheDisabled()) {
                 ChunkBlobCache blobCache = cachedData.getBlobCache();
                 long[] blobIds;
                 Long2ObjectMap<byte[]> blobs;
@@ -4973,10 +5001,11 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         pk.chunkX = x;
         pk.chunkZ = z;
         pk.dimension = dimension;
+        boolean allowCenterWithoutCache = this.allowCenterChunkWithoutCache();
         if (!this.isSubChunkRequestAvailable()) {
             centerChunk = this.getChunkX() == x && this.getChunkZ() == z;
 
-            if (this.isBlobCacheAvailable() && (!centerChunk || !CENTER_CHUNK_WITHOUT_CACHE) && !this.isBlobCacheDisabled()) {
+            if (this.isBlobCacheAvailable() && (!centerChunk || !allowCenterWithoutCache) && !this.isBlobCacheDisabled()) {
                 ChunkBlobCache blobCache = cachedData.getBlobCache();
                 long[] blobIds;
                 Long2ObjectMap<byte[]> blobs;
@@ -5017,7 +5046,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             if (centerChunk) {
                 this.teleportChunkLoaded = true;
             }
-        } else if (this.isBlobCacheAvailable() && this.isSubModeLevelChunkBlobCacheEnabled() && !(centerChunk = !this.isNeedLevelChangeLoadScreen() && CENTER_CHUNK_WITHOUT_CACHE && this.getChunkX() == x && this.getChunkZ() == z)) {
+        } else if (this.isBlobCacheAvailable() && this.isSubModeLevelChunkBlobCacheEnabled() && !(centerChunk = !this.isNeedLevelChangeLoadScreen() && allowCenterWithoutCache && this.getChunkX() == x && this.getChunkZ() == z)) {
             ChunkBlobCache blobCache = cachedData.getBlobCache();
             long[] ids;
             Long2ObjectMap<byte[]> blobs;
@@ -5082,7 +5111,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
         ChunkBlobCache blobCache = cachedData.getBlobCache();
         int chunkYIndexOffset = level.getHeightRange().getChunkYIndexOffset();
-        boolean centerChunk = !this.isNeedLevelChangeLoadScreen() && CENTER_CHUNK_WITHOUT_CACHE && this.getChunkX() == x && this.getChunkZ() == z;
+        boolean centerChunk = !this.isNeedLevelChangeLoadScreen() && this.allowCenterChunkWithoutCache() && this.getChunkX() == x && this.getChunkZ() == z;
         byte[][] payloads = payload.get(blockVersion);
         // 响应后始终独立同步方块实体；循环会清空请求集合，先保留本次响应的子区块范围
         IntSet sentSubChunks = new IntOpenHashSet(requests);
@@ -5185,7 +5214,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         assert packetCache != null;
         ChunkBlobCache blobCache = cachedData.getBlobCache();
         int chunkYIndexOffset = level.getHeightRange().getChunkYIndexOffset();
-        boolean centerChunk = !this.isNeedLevelChangeLoadScreen() && CENTER_CHUNK_WITHOUT_CACHE && this.getChunkX() == x && this.getChunkZ() == z;
+        boolean centerChunk = !this.isNeedLevelChangeLoadScreen() && this.allowCenterChunkWithoutCache() && this.getChunkX() == x && this.getChunkZ() == z;
         BatchPacket[] packets = packetCache.getSubChunkPackets(blockVersion);
         SubChunkPacket[] packetsUncompressed = packetCache.getSubChunkPacketsUncompressed(blockVersion);
         // 响应后始终独立同步方块实体；循环会清空请求集合，先保留本次响应的子区块范围
@@ -5442,11 +5471,11 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 */
 
     public boolean isSubChunkBlobCacheEnabled() {
-        return true;
+        return !this.isBlobCacheDisabled();
     }
 
     public boolean isSubModeLevelChunkBlobCacheEnabled() {
-        return true;
+        return !this.isBlobCacheDisabled();
     }
 
     protected boolean handleSubChunkRequest(int dimension, int subChunkX, int subChunkY, int subChunkZ) {
@@ -5523,7 +5552,25 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
     @Override
     protected void onDimensionChangeSuccess() {
+        this.resetChunkPublisherUpdateCache();
 //        log.info("dimension change success: {}", this);
+    }
+
+    @Override
+    protected boolean switchLevel(Level targetLevel) {
+        this.resetChunkPublisherUpdateCache();
+        return super.switchLevel(targetLevel);
+    }
+
+    @Override
+    protected void respawn() {
+        this.resetChunkPublisherUpdateCache();
+        super.respawn();
+    }
+
+    protected void resetChunkPublisherUpdateCache() {
+        this.chunkPublisherSent = false;
+        this.lastChunkPublisherLevel = null;
     }
 
     @Override
@@ -5680,12 +5727,34 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
     @Override
     protected void noticeChunkPublisherUpdate() {
+        int chunkX = getChunkX();
+        int chunkZ = getChunkZ();
+        int centerX = (chunkX << 4) + 8;
+        int centerZ = (chunkZ << 4) + 8;
+        int radius = Math.min(Player.MAX_VIEW_DISTANCE, this.getViewDistance() + Math.max(0, this.getChunkUnloadHysteresis()) + 2) << 4;
+        int dimension = getDummyDimension();
+        Level currentLevel = this.level;
+        if (this.chunkPublisherSent
+                && this.lastChunkPublisherChunkX == chunkX
+                && this.lastChunkPublisherChunkZ == chunkZ
+                && this.lastChunkPublisherRadius == radius
+                && this.lastChunkPublisherDimension == dimension
+                && this.lastChunkPublisherLevel == currentLevel) {
+            return;
+        }
+        this.chunkPublisherSent = true;
+        this.lastChunkPublisherChunkX = chunkX;
+        this.lastChunkPublisherChunkZ = chunkZ;
+        this.lastChunkPublisherRadius = radius;
+        this.lastChunkPublisherDimension = dimension;
+        this.lastChunkPublisherLevel = currentLevel;
+
         if (isNetEaseClient() && getProtocol() >= AbstractProtocol.PROTOCOL_118_30_NE.getProtocolStart()) {
             NetworkChunkPublisherUpdatePacket11830NE packet = new NetworkChunkPublisherUpdatePacket11830NE();
-            packet.x = getFloorX();
+            packet.x = centerX;
             packet.y = getFloorY();
-            packet.z = getFloorZ();
-            packet.radius = getViewDistance() << 4;
+            packet.z = centerZ;
+            packet.radius = radius;
             packet.neteaseMode = isNetEaseClient();
             dataPacket(packet);
             return;
@@ -5697,10 +5766,10 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         }
 
         NetworkChunkPublisherUpdatePacket11920 packet = new NetworkChunkPublisherUpdatePacket11920();
-        packet.x = getFloorX();
+        packet.x = centerX;
         packet.y = getFloorY();
-        packet.z = getFloorZ();
-        packet.radius = getViewDistance() << 4;
+        packet.z = centerZ;
+        packet.radius = radius;
         dataPacket(packet);
     }
 
@@ -6617,6 +6686,10 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
     @Override
     public boolean setViewDistance(int distance) {
+        int maxView = this.getMaxViewDistance();
+        if (maxView > 0 && distance > maxView) {
+            distance = maxView;
+        }
         if (clientMaxViewDistance != -1) {
             if (distance > clientMaxViewDistance) {
                 distance = clientMaxViewDistance;
@@ -6633,6 +6706,8 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         ChunkRadiusUpdatedPacket pk = new ChunkRadiusUpdatedPacket();
         pk.radius = viewDistance;
         this.dataPacket(pk);
+        this.noticeChunkPublisherUpdate();
+        this.requestChunkOrder();
         return true;
     }
 
