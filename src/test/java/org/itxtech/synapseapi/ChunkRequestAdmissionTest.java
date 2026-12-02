@@ -78,7 +78,15 @@ class ChunkRequestAdmissionTest {
             assertTrue(fixture.player.clientCacheTrack.isEmpty());
             assertSame(blob, ((ClientCacheMissResponsePacket112) sent.getFirst()).blobs.get(1));
             assertTrue(fixture.player.ready());
+            // 同一哈希的重复 miss 仍应命中最近发送缓存并补回 blob，同时不重复累计 clientChunkLoadCount
             fixture.player.handleInputDataPacket(packet, 0);
+            assertEquals(5, fixture.player.loaded());
+            assertSame(blob, ((ClientCacheMissResponsePacket112) sent.getLast()).blobs.get(1));
+            // 从未发送过的未知哈希仍返回空响应
+            ClientCacheBlobStatusPacket112 unknown = new ClientCacheBlobStatusPacket112();
+            unknown.hitSet = new LongOpenHashSet();
+            unknown.missSet = LongOpenHashSet.of(999L);
+            fixture.player.handleInputDataPacket(unknown, 0);
             assertEquals(5, fixture.player.loaded());
             assertTrue(((ClientCacheMissResponsePacket112) sent.getLast()).blobs.isEmpty());
         }
