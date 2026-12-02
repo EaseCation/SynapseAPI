@@ -39,8 +39,8 @@ import static org.itxtech.synapseapi.SynapseSharedConstants.*;
 
 public class SynapsePlayer112 extends SynapsePlayer19 {
 
-	protected static final int CLIENT_CACHE_TRACK_MAX_SIZE = 4096;
-	protected static final int CLIENT_RECENT_BLOB_CACHE_MAX_SIZE = 2048;
+	protected static final int CLIENT_CACHE_TRACK_MAX_SIZE = 16384;
+	protected static final int CLIENT_RECENT_BLOB_CACHE_MAX_SIZE = 4096;
 
 	public Long2ObjectMap<BlobTrack> clientCacheTrack = null; // 为 null 表示客户端未支持
 	private final Object clientCacheLock = new Object();
@@ -308,6 +308,15 @@ public class SynapsePlayer112 extends SynapsePlayer19 {
 						}
 						return oldValue;
 					}
+
+					@Override
+					public BlobTrack putAndMoveToLast(long hash, BlobTrack track) {
+						BlobTrack oldValue = super.putAndMoveToLast(hash, track);
+						if (oldValue != null) {
+							track.retain(oldValue.refCnt());
+						}
+						return oldValue;
+					}
 				};
 				initialized = true;
 			}
@@ -331,13 +340,17 @@ public class SynapsePlayer112 extends SynapsePlayer19 {
 			if (trackMap == null) {
 				return;
 			}
-			if (trackMap instanceof Long2ObjectLinkedOpenHashMap<BlobTrack> linked
-					&& linked.size() >= CLIENT_CACHE_TRACK_MAX_SIZE
-					&& !linked.containsKey(hash)) {
-				linked.removeFirst();
+			if (trackMap instanceof Long2ObjectLinkedOpenHashMap<BlobTrack> linked) {
+				if (linked.size() >= CLIENT_CACHE_TRACK_MAX_SIZE && !linked.containsKey(hash)) {
+					BlobTrack evicted = linked.removeFirst();
+					if (evicted != null && evicted.getBlob() != null) {
+						this.rememberRecentClientBlobLocked(evicted.getHash(), evicted.getBlob());
+					}
+				}
+				linked.putAndMoveToLast(hash, new BlobTrack(hash, blob));
+			} else {
+				trackMap.put(hash, new BlobTrack(hash, blob));
 			}
-			trackMap.put(hash, new BlobTrack(hash, blob));
-			this.rememberRecentClientBlobLocked(hash, blob);
 		}
 	}
 

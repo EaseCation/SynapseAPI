@@ -131,7 +131,7 @@ class ClientBlobCacheTrackingTest {
     }
 
     @Test
-    void blobCacheBoundsCapacityAndClearsOnDisconnect() {
+    void highBurstInFlightBlobsAllSurviveAboveOld4096CapAndServeMiss() {
         Probe112 player = createProbe112();
         List<DataPacket> sent = new ArrayList<>();
         doAnswer(call -> {
@@ -139,15 +139,83 @@ class ClientBlobCacheTrackingTest {
             return true;
         }).when(player).dataPacket(any(DataPacket.class));
 
-        int total = SynapsePlayer112.CLIENT_CACHE_TRACK_MAX_SIZE + 32;
-        for (int i = 1; i <= total; i++) {
+        // 高视距单轮峰值超过旧 4096 上限（5000 个不同在途 blob）不应误驱逐任何在途项
+        int burstCount = 5000;
+        byte[] firstBlob = new byte[]{11, 22};
+        byte[] lastBlob = new byte[]{33, 44};
+        player.trackClientCacheBlob(1L, firstBlob);
+        for (int i = 2; i < burstCount; i++) {
             player.trackClientCacheBlob(i, new byte[]{(byte) i});
         }
-        assertEquals(SynapsePlayer112.CLIENT_CACHE_TRACK_MAX_SIZE, player.clientCacheTrack.size());
-        assertFalse(player.clientCacheTrack.containsKey(1L), "Oldest unacked blob track must be evicted when cap exceeded");
-        assertTrue(player.clientCacheTrack.containsKey(total));
+        player.trackClientCacheBlob(burstCount, lastBlob);
 
-        // 走真实 SynapsePlayer112.close() 触发断线清理
+        assertEquals(burstCount, player.clientCacheTrack.size());
+        ClientCacheBlobStatusPacket112 missPk = new ClientCacheBlobStatusPacket112();
+        missPk.missSet = LongOpenHashSet.of(1L, (long) burstCount);
+        missPk.hitSet = new LongOpenHashSet();
+        player.handleDataPacket(missPk);
+
+        ClientCacheMissResponsePacket112 resp = (ClientCacheMissResponsePacket112) sent.getLast();
+        assertSame(firstBlob, resp.blobs.get(1L), "First blob in 5000-blob burst must still be served on miss");
+        assertSame(lastBlob, resp.blobs.get((long) burstCount), "Last blob in 5000-blob burst must be served on miss");
+        assertEquals(2, player.clientChunkLoadCount);
+    }
+
+    @Test
+    void reusedHashRefreshesLruOrderAndEvictedEntryFallsBackToRecentCacheUntilDisconnect() {
+        Probe112 player = createProbe112();
+        List<DataPacket> sent = new ArrayList<>();
+        doAnswer(call -> {
+            sent.add(call.getArgument(0));
+            return true;
+        }).when(player).dataPacket(any(DataPacket.class));
+
+        // 1) hash=1 最早插入，随后复用一次应刷新到 LRU 尾部；hash=2 未复用成为最老项
+        byte[] reusedBlob = new byte[]{10, 20};
+        byte[] evictedBlob = new byte[]{30, 40};
+        player.trackClientCacheBlob(1L, reusedBlob);
+        player.trackClientCacheBlob(2L, evictedBlob);
+        player.trackClientCacheBlob(1L, reusedBlob);
+        assertEquals(2, player.clientCacheTrack.get(1L).refCnt());
+
+        // 填满到上限并额外压入 1 个新 hash，仅驱逐最老的 hash=2，而复用的 hash=1 必须留在 clientCacheTrack 中
+        int cap = SynapsePlayer112.CLIENT_CACHE_TRACK_MAX_SIZE;
+        for (int i = 3; i <= cap + 1; i++) {
+            player.trackClientCacheBlob(i, new byte[]{(byte) i});
+        }
+        assertEquals(cap, player.clientCacheTrack.size());
+        assertTrue(player.clientCacheTrack.containsKey(1L),
+                "Reused hash must refresh LRU order via putAndMoveToLast and survive capacity eviction");
+        assertEquals(2, player.clientCacheTrack.get(1L).refCnt(),
+                "Reused hash must preserve accumulated refCnt");
+        assertFalse(player.clientCacheTrack.containsKey(2L),
+                "Least-recently-used unacked hash=2 must be evicted first");
+
+        // 2) 被超限驱逐的 hash=2 已下沉到 recentClientBlobs，迟到 miss 仍可兜底补回
+        ClientCacheBlobStatusPacket112 evictedMiss = new ClientCacheBlobStatusPacket112();
+        evictedMiss.missSet = LongOpenHashSet.of(2L);
+        evictedMiss.hitSet = new LongOpenHashSet();
+        player.handleDataPacket(evictedMiss);
+        assertSame(evictedBlob, ((ClientCacheMissResponsePacket112) sent.getLast()).blobs.get(2L),
+                "Evicted blob must remain retrievable from recentClientBlobs for late miss");
+
+        // 3) 留在在途表中的 hash=1 首次 ACK 移除后，仍进入 recentClientBlobs 供二次迟到 miss 兜底
+        ClientCacheBlobStatusPacket112 reusedHit = new ClientCacheBlobStatusPacket112();
+        reusedHit.missSet = new LongOpenHashSet();
+        reusedHit.hitSet = LongOpenHashSet.of(1L);
+        player.handleDataPacket(reusedHit);
+        assertFalse(player.clientCacheTrack.containsKey(1L));
+        assertEquals(2, player.clientChunkLoadCount);
+
+        ClientCacheBlobStatusPacket112 reusedLateMiss = new ClientCacheBlobStatusPacket112();
+        reusedLateMiss.missSet = LongOpenHashSet.of(1L);
+        reusedLateMiss.hitSet = new LongOpenHashSet();
+        player.handleDataPacket(reusedLateMiss);
+        assertSame(reusedBlob, ((ClientCacheMissResponsePacket112) sent.getLast()).blobs.get(1L),
+                "ACK-removed hash must still be served by recentClientBlobs on late miss");
+        assertEquals(2, player.clientChunkLoadCount);
+
+        // 4) 走真实 SynapsePlayer112.close() 触发断线清理，清空两张缓存表
         Server server = player.getServer();
         when(server.getLanguage()).thenReturn(mock(BaseLang.class));
         when(server.getOnlinePlayers()).thenReturn(Collections.emptyMap());
@@ -161,7 +229,7 @@ class ClientBlobCacheTrackingTest {
         assertTrue(player.clientCacheTrack.isEmpty(), "close() must clear clientCacheTrack");
 
         ClientCacheBlobStatusPacket112 afterCloseMiss = new ClientCacheBlobStatusPacket112();
-        afterCloseMiss.missSet = LongOpenHashSet.of(total);
+        afterCloseMiss.missSet = LongOpenHashSet.of(1L, 2L);
         afterCloseMiss.hitSet = new LongOpenHashSet();
         player.handleDataPacket(afterCloseMiss);
         assertTrue(((ClientCacheMissResponsePacket112) sent.getLast()).blobs.isEmpty(),
