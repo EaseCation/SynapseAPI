@@ -1364,14 +1364,13 @@ public class SynapsePlayer extends Player {
     @Override
     protected void onLevelChangeAccepted(Level targetLevel) {
         super.onLevelChangeAccepted(targetLevel);
-        if (this.spawned || this.isMainThreadInputEnabled()) {
-            this.prepareLevelChangeView();
+        if (this.isMainThreadInputEnabled()) {
+            this.prepareLevelChangeView(this.level);
         }
     }
 
-    private void prepareLevelChangeView() {
+    private void prepareLevelChangeView(Level origin) {
         if (this.isMainThreadInputEnabled()) {
-            Level origin = this.level;
             long epoch = this.getMovementEpoch();
             for (DummyBossBar bar : this.getDummyBossBars().values()) {
                 bar.destroy();
@@ -1385,7 +1384,7 @@ public class SynapsePlayer extends Player {
             return;
         }
         this.getDummyBossBars().values().forEach(DummyBossBar::destroy);
-        for (Entity entity : this.getLevel().getEntities()) {
+        for (Entity entity : origin.getEntities()) {
             if (entity.getViewers().containsKey(this.getLoaderId())) {
                 entity.despawnFrom(this);
             }
@@ -1405,6 +1404,9 @@ public class SynapsePlayer extends Player {
         if (super.teleport(location, cause)) {
             Level destinationLevel = this.level;
             if (destinationLevel != null && from.getLevel() != destinationLevel && this.spawned) {
+                if (!this.isMainThreadInputEnabled()) {
+                    this.prepareLevelChangeView(from.getLevel());
+                }
                 preChangeDimensionScreen(false);
 
                 Dimension newDimension = destinationLevel.getDimension();
