@@ -1364,7 +1364,7 @@ public class SynapsePlayer extends Player {
     @Override
     protected void onLevelChangeAccepted(Level targetLevel) {
         super.onLevelChangeAccepted(targetLevel);
-        if (this.isMainThreadInputEnabled()) {
+        if (this.spawned || this.isMainThreadInputEnabled()) {
             this.prepareLevelChangeView();
         }
     }
@@ -1402,11 +1402,8 @@ public class SynapsePlayer extends Player {
         Location from = this.getLocation();
 
         boolean isLevelChanging = this.isLevelChange;
-        if (!this.isMainThreadInputEnabled() && location.level != null && from.getLevel() != location.level) {
-            this.prepareLevelChangeView();
-        }
         if (super.teleport(location, cause)) {
-            Level destinationLevel = this.isMainThreadInputEnabled() ? this.level : location.level;
+            Level destinationLevel = this.level;
             if (destinationLevel != null && from.getLevel() != destinationLevel && this.spawned) {
                 preChangeDimensionScreen(false);
 

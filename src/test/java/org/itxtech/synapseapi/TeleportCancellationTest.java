@@ -23,8 +23,8 @@ import static org.mockito.Mockito.*;
 class TeleportCancellationTest {
     @Test void playerCancellationPreservesViewInNewMode() { check(true, true); }
     @Test void entityCancellationPreservesViewAndMotionInNewMode() { check(true, false); }
-    @Test void disabledPlayerCancellationPreservesLegacyPath() { check(false, true); }
-    @Test void disabledEntityCancellationPreservesLegacyPath() { check(false, false); }
+    @Test void legacyPlayerCancellationPreservesView() { check(false, true); }
+    @Test void legacyEntityCancellationPreservesView() { check(false, false); }
 
     private void check(boolean inputMode, boolean playerEvent) {
         ProbePlayer player = mock(ProbePlayer.class, CALLS_REAL_METHODS);
@@ -60,8 +60,8 @@ class TeleportCancellationTest {
         assertSame(origin, player.getLevel());
         verify(plugins).callEvent(any(PlayerTeleportEvent.class));
         verify(plugins, playerEvent ? never() : times(1)).callEvent(any(EntityLevelChangeEvent.class));
-        assertEquals(!inputMode, player.isLevelChange());
-        verify(visible, inputMode ? never() : times(1)).despawnFrom(player);
+        assertFalse(player.isLevelChange());
+        verify(visible, never()).despawnFrom(player);
         verify(player, inputMode || playerEvent ? never() : times(1)).setMotion(any(Vector3.class));
         verify(player, inputMode || playerEvent ? never() : times(1)).dataPacket(any(SetSpawnPositionPacket.class));
     }
