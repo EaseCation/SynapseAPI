@@ -58,7 +58,7 @@ public class BinaryStreamHelper11930 extends BinaryStreamHelper11921 {
                 String molangExpression = stream.getString();
                 int molangVersion = stream.getByte();
 
-                descriptor = new MolangItemDescriptor(molangExpression, molangVersion);
+                descriptor = MolangItemDescriptor.fromNetwork(molangExpression, molangVersion);
                 break;
             case 3:
                 String tag = stream.getString();
