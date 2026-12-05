@@ -645,6 +645,7 @@ public class PacketRegister {
                 pk.decode();
             } catch (Exception e) {
                 MainLogger.getLogger().logException(e);
+                return null;
             }
 
             return pk;
