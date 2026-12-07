@@ -2420,17 +2420,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                                 return;
                             }
 
-                            if (isCrawling()) {
-                                break packetswitch;
-                            }
-
-                            PlayerToggleCrawlEvent playerToggleCrawlEvent = new PlayerToggleCrawlEvent(this, true);
-                            this.server.getPluginManager().callEvent(playerToggleCrawlEvent);
-                            if (playerToggleCrawlEvent.isCancelled()) {
-                                this.sendData(this);
-                            } else {
-                                this.setCrawling(true);
-                            }
+                            this.handleCrawlToggle(true);
                             break packetswitch;
                         case PlayerActionPacket.ACTION_STOP_CRAWLING:
                             if (isServerAuthoritativeMovementEnabled()) {
@@ -2438,17 +2428,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                                 return;
                             }
 
-                            if (!isCrawling()) {
-                                break packetswitch;
-                            }
-
-                            playerToggleCrawlEvent = new PlayerToggleCrawlEvent(this, false);
-                            this.server.getPluginManager().callEvent(playerToggleCrawlEvent);
-                            if (playerToggleCrawlEvent.isCancelled()) {
-                                this.sendData(this);
-                            } else {
-                                this.setCrawling(false);
-                            }
+                            this.handleCrawlToggle(false);
                             break packetswitch;
                         case PlayerActionPacket.ACTION_START_FLYING:
                             if (isServerAuthoritativeMovementEnabled()) {
