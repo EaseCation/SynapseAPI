@@ -413,6 +413,7 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 						this.getServer().getLogger().logException(e);
 						this.craftingTransaction = null;
 						this.getUIInventory().sendContents(this);
+						break;
 					}
 				} else if (transactionPacket.isEnchantingPart) {
 					if (this.enchantTransaction == null) {

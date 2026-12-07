@@ -1118,7 +1118,7 @@ public class SynapsePlayer extends Player {
             org.itxtech.synapseapi.network.protocol.spp.TransferPacket pk = new org.itxtech.synapseapi.network.protocol.spp.TransferPacket();
             pk.sessionId = getSessionId();
             pk.clientHash = hash;
-            pk.extra = transferExtra;
+            pk.extra = this.transferExtra.deepCopy();
             pk.extra.addProperty("username", originName);
             pk.extra.addProperty("xuid", getLoginChainData().getXUID());
             pk.extra.addProperty("netease", isNetEaseClient());
