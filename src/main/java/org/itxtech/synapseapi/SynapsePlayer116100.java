@@ -116,7 +116,6 @@ import org.itxtech.synapseapi.multiprotocol.protocol11810.protocol.SubChunkReque
 import org.itxtech.synapseapi.multiprotocol.protocol11830.protocol.ChangeMobPropertyPacket11830;
 import org.itxtech.synapseapi.multiprotocol.protocol11830.protocol.SpawnParticleEffectPacket11830;
 import org.itxtech.synapseapi.multiprotocol.protocol11830.protocol.StartGamePacket11830;
-import org.itxtech.synapseapi.multiprotocol.protocol18.protocol.NetworkChunkPublisherUpdatePacket18;
 import org.itxtech.synapseapi.multiprotocol.protocol11830ne.protocol.NetworkChunkPublisherUpdatePacket11830NE;
 import org.itxtech.synapseapi.multiprotocol.protocol11830ne.protocol.StartGamePacket11830NE;
 import org.itxtech.synapseapi.multiprotocol.protocol119.protocol.PlayerActionPacket119;
@@ -250,12 +249,8 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
     protected int clientMaxViewDistance = -1;
     private boolean chunkPublisherSent;
-    private boolean lastChunkPublisherCustom;
     private int lastChunkPublisherChunkX;
     private int lastChunkPublisherChunkZ;
-    private int lastChunkPublisherCenterX;
-    private int lastChunkPublisherCenterY;
-    private int lastChunkPublisherCenterZ;
     private int lastChunkPublisherRadius;
     private int lastChunkPublisherDimension;
     @Nullable
@@ -4815,23 +4810,19 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         return USE_SUB_CHUNK_REQUEST && this.protocol >= AbstractProtocol.PROTOCOL_118.getProtocolStart() /*&& (this.isBlobCacheAvailable() || !this.isNetEaseClient())*/;
     }
 
-    /**
-     * 判断当前协议版本是否拥有独立精确匹配的静态方块 runtimeId 调色板（而非回退旧版本静态表）。
-     * 1.21.120+（如网易 3.9/3.10 protocol 860/898）在未提供独立静态表前绕过 BlobCache 可能发送回退 runtimeId。
-     */
-    public boolean hasExactStaticBlockPalette() {
-        if (this.protocol >= AbstractProtocol.PROTOCOL_121_120.getProtocolStart()) {
-            StaticVersion version = this.getBlockVersion();
-            return version != null && version.getProtocol() == this.protocol;
-        }
-        return true;
-    }
-
     protected boolean allowCenterChunkWithoutCache() {
         if (!CENTER_CHUNK_WITHOUT_CACHE) {
             return false;
         }
-        return hasExactStaticBlockPalette();
+        // 1.21.120+（如网易 3.9/3.10 protocol 860/898）尚无独立静态 runtimeId 调色板，回退使用 V1_21_111(_NETEASE)(844)；
+        // 中心区块绕过 Blob Cache 会直接发送旧序号 runtimeId，导致脚下区块方块错乱。
+        if (this.protocol >= AbstractProtocol.PROTOCOL_121_120.getProtocolStart()) {
+            StaticVersion version = this.getBlockVersion();
+            if (version == null || version.getProtocol() != this.protocol) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override
@@ -5521,13 +5512,9 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             return false;
         }
 
-        int chunkX = getChunkOrderCenterX();
-        int chunkZ = getChunkOrderCenterZ();
+        int chunkX = getChunkX();
+        int chunkZ = getChunkZ();
         int chunkRadius = getViewDistance();
-        int customRadius = getCustomChunkPublisherRadius();
-        if (customRadius > 0) {
-            chunkRadius = Math.max(chunkRadius, Math.min(Player.MAX_VIEW_DISTANCE, (customRadius + 15) >> 4));
-        }
         final int threshold = 2 + Math.max(0, this.getChunkUnloadHysteresis());
         if (subChunkX > chunkX + chunkRadius + threshold || subChunkX < chunkX - chunkRadius - threshold || subChunkZ > chunkZ + chunkRadius + threshold || subChunkZ < chunkZ - chunkRadius - threshold) {
             SubChunkPacket pk = this.createSubChunkPacket();
@@ -5737,65 +5724,26 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         this.dataPacket(pk);
     }
 
-    /**
-     * 高视距玩法可选自定义固定 Publisher 中心（方块坐标）；默认返回 null 跟随玩家当前区块。
-     */
-    @Nullable
-    protected BlockVector3 getCustomChunkPublisherCenter() {
-        return null;
-    }
-
-    /**
-     * 高视距玩法可选自定义 Publisher 半径（方块单位）；返回 <= 0 时沿用默认视距公式。
-     */
-    protected int getCustomChunkPublisherRadius() {
-        return -1;
-    }
-
-    protected int getChunkOrderCenterX() {
-        BlockVector3 customCenter = getCustomChunkPublisherCenter();
-        return customCenter != null ? (customCenter.x >> 4) : this.getChunkX();
-    }
-
-    protected int getChunkOrderCenterZ() {
-        BlockVector3 customCenter = getCustomChunkPublisherCenter();
-        return customCenter != null ? (customCenter.z >> 4) : this.getChunkZ();
-    }
-
     @Override
     public void noticeChunkPublisherUpdate() {
-        BlockVector3 customCenter = getCustomChunkPublisherCenter();
-        boolean isCustom = customCenter != null;
-        int chunkX = isCustom ? (customCenter.x >> 4) : getChunkX();
-        int chunkZ = isCustom ? (customCenter.z >> 4) : getChunkZ();
-        int centerX = isCustom ? customCenter.x : ((chunkX << 4) + 8);
-        int centerY = isCustom ? customCenter.y : getFloorY();
-        int centerZ = isCustom ? customCenter.z : ((chunkZ << 4) + 8);
-        int customRadius = getCustomChunkPublisherRadius();
-        int radius = customRadius > 0
-                ? Math.min(Player.MAX_VIEW_DISTANCE << 4, customRadius)
-                : (Math.min(Player.MAX_VIEW_DISTANCE, this.getViewDistance() + Math.max(0, this.getChunkUnloadHysteresis()) + 2) << 4);
+        int chunkX = getChunkX();
+        int chunkZ = getChunkZ();
+        int centerX = (chunkX << 4) + 8;
+        int centerZ = (chunkZ << 4) + 8;
+        int radius = Math.min(Player.MAX_VIEW_DISTANCE, this.getViewDistance() + Math.max(0, this.getChunkUnloadHysteresis()) + 2) << 4;
         int dimension = getDummyDimension();
         Level currentLevel = this.level;
         if (this.chunkPublisherSent
-                && this.lastChunkPublisherCustom == isCustom
                 && this.lastChunkPublisherChunkX == chunkX
                 && this.lastChunkPublisherChunkZ == chunkZ
-                && (!isCustom || (this.lastChunkPublisherCenterX == centerX
-                        && this.lastChunkPublisherCenterY == centerY
-                        && this.lastChunkPublisherCenterZ == centerZ))
                 && this.lastChunkPublisherRadius == radius
                 && this.lastChunkPublisherDimension == dimension
                 && this.lastChunkPublisherLevel == currentLevel) {
             return;
         }
         this.chunkPublisherSent = true;
-        this.lastChunkPublisherCustom = isCustom;
         this.lastChunkPublisherChunkX = chunkX;
         this.lastChunkPublisherChunkZ = chunkZ;
-        this.lastChunkPublisherCenterX = centerX;
-        this.lastChunkPublisherCenterY = centerY;
-        this.lastChunkPublisherCenterZ = centerZ;
         this.lastChunkPublisherRadius = radius;
         this.lastChunkPublisherDimension = dimension;
         this.lastChunkPublisherLevel = currentLevel;
@@ -5803,7 +5751,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         if (isNetEaseClient() && getProtocol() >= AbstractProtocol.PROTOCOL_118_30_NE.getProtocolStart()) {
             NetworkChunkPublisherUpdatePacket11830NE packet = new NetworkChunkPublisherUpdatePacket11830NE();
             packet.x = centerX;
-            packet.y = centerY;
+            packet.y = getFloorY();
             packet.z = centerZ;
             packet.radius = radius;
             packet.neteaseMode = isNetEaseClient();
@@ -5812,16 +5760,13 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         }
 
         if (this.getProtocol() < AbstractProtocol.PROTOCOL_119_20.getProtocolStart()) {
-            NetworkChunkPublisherUpdatePacket18 packet = new NetworkChunkPublisherUpdatePacket18();
-            packet.position = new BlockVector3(centerX, centerY, centerZ);
-            packet.radius = radius;
-            dataPacket(packet);
+            super.noticeChunkPublisherUpdate();
             return;
         }
 
         NetworkChunkPublisherUpdatePacket11920 packet = new NetworkChunkPublisherUpdatePacket11920();
         packet.x = centerX;
-        packet.y = centerY;
+        packet.y = getFloorY();
         packet.z = centerZ;
         packet.radius = radius;
         dataPacket(packet);
