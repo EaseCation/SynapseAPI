@@ -68,6 +68,8 @@ import it.unimi.dsi.fastutil.ints.*;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMaps;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
+import it.unimi.dsi.fastutil.longs.LongList;
 import it.unimi.dsi.fastutil.objects.ObjectIterator;
 import lombok.extern.log4j.Log4j2;
 import org.apache.commons.lang3.ArrayUtils;
@@ -231,8 +233,8 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             0, // no layers - client will treat this as all-air
     };
 
-    protected final Long2ObjectMap<IntSet> subChunkRequestQueue = new Long2ObjectOpenHashMap<>();
-    protected final Long2ObjectMap<IntSet> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
+    protected Long2ObjectMap<IntSet> subChunkRequestQueue = new Long2ObjectOpenHashMap<>();
+    protected Long2ObjectMap<IntSet> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
 
     public NPCDialoguePlayerHandler npcDialoguePlayerHandler;
 
@@ -5373,36 +5375,63 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         return !this.subChunkRequestQueue.isEmpty();
     }
 
+    /**
+     * 单 tick 允许处理的子区块列数上限；默认沿用 {@link #chunksPerTick}，高速玩法子类可按需放宽。
+     */
+    protected int getSubChunksPerTick() {
+        return this.chunksPerTick;
+    }
+
     @Override
     protected void processSubChunkRequest() {
-        if (!this.connected) {
+        if (!this.connected || this.subChunkRequestQueue.isEmpty()) {
             return;
         }
+        int budget = Math.max(1, this.getSubChunksPerTick());
         int count = 0;
 
-        ObjectIterator<Long2ObjectMap.Entry<IntSet>> iter = this.subChunkRequestQueue.long2ObjectEntrySet().iterator();
-        while (iter.hasNext()) {
-            if (count >= this.chunksPerTick) {
+        LongList indexes = new LongArrayList(this.subChunkRequestQueue.keySet());
+        indexes.unstableSort(this.chunkComparator.snapshot());
+
+        for (int i = 0, len = indexes.size(); i < len; i++) {
+            if (!this.connected || count >= budget) {
                 break;
             }
-
-            Long2ObjectMap.Entry<IntSet> entry = iter.next();
-            long index = entry.getLongKey();
+            long index = indexes.getLong(i);
+            IntSet newRequests = this.subChunkRequestQueue.remove(index);
+            if (newRequests == null || newRequests.isEmpty()) {
+                continue;
+            }
             int chunkX = Level.getHashX(index);
             int chunkZ = Level.getHashZ(index);
-            IntSet newRequests = entry.getValue();
 
-            if (this.level.requestSubChunks(chunkX, chunkZ, this, getDummyDimension())) {
-                IntSet requests = this.subChunkSendQueue.get(index);
-                if (requests == null) {
-                    requests = newRequests;
-                    this.subChunkSendQueue.put(index, requests);
-                } else {
-                    requests.addAll(newRequests);
+            // 先并入 subChunkSendQueue 再调用 requestSubChunks，以支持 Level 同 tick 缓存直发同步回调 sendSubChunks。
+            IntSet existing = this.subChunkSendQueue.get(index);
+            IntSet addedOnly = null;
+            if (existing == null) {
+                this.subChunkSendQueue.put(index, newRequests);
+            } else {
+                addedOnly = new IntOpenHashSet();
+                IntIterator addIter = newRequests.iterator();
+                while (addIter.hasNext()) {
+                    int y = addIter.nextInt();
+                    if (existing.add(y)) {
+                        addedOnly.add(y);
+                    }
                 }
+            }
 
+            if (this.level != null && this.level.requestSubChunks(chunkX, chunkZ, this, getDummyDimension())) {
                 ++count;
             } else {
+                if (existing == null) {
+                    this.subChunkSendQueue.remove(index);
+                } else if (addedOnly != null && !addedOnly.isEmpty()) {
+                    existing.removeAll(addedOnly);
+                    if (existing.isEmpty()) {
+                        this.subChunkSendQueue.remove(index);
+                    }
+                }
                 boolean playerNotFound = this.getLoaderId() <= 0;
 
                 IntIterator yIter = newRequests.iterator();
@@ -5424,7 +5453,6 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                     yIter.remove();
                 }
             }
-            iter.remove();
         }
     }
 
@@ -5487,7 +5515,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         int chunkX = getChunkX();
         int chunkZ = getChunkZ();
         int chunkRadius = getViewDistance();
-        final int threshold = 2;
+        final int threshold = 2 + Math.max(0, this.getChunkUnloadHysteresis());
         if (subChunkX > chunkX + chunkRadius + threshold || subChunkX < chunkX - chunkRadius - threshold || subChunkZ > chunkZ + chunkRadius + threshold || subChunkZ < chunkZ - chunkRadius - threshold) {
             SubChunkPacket pk = this.createSubChunkPacket();
             pk.dimension = dimension;
@@ -5697,7 +5725,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
     }
 
     @Override
-    protected void noticeChunkPublisherUpdate() {
+    public void noticeChunkPublisherUpdate() {
         int chunkX = getChunkX();
         int chunkZ = getChunkZ();
         int centerX = (chunkX << 4) + 8;
