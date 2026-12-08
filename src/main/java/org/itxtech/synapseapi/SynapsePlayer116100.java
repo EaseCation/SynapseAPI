@@ -47,6 +47,8 @@ import cn.nukkit.level.GlobalBlockPaletteInterface.StaticVersion;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
 import cn.nukkit.level.format.generic.ChunkBlobCache;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
+import it.unimi.dsi.fastutil.longs.LongList;
 import cn.nukkit.level.format.generic.ChunkCachedData;
 import cn.nukkit.level.format.generic.ChunkPacketCache;
 import cn.nukkit.level.particle.PunchBlockParticle;
@@ -247,8 +249,12 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
     protected int clientMaxViewDistance = -1;
     private boolean chunkPublisherSent;
+    private boolean lastChunkPublisherCustom;
     private int lastChunkPublisherChunkX;
     private int lastChunkPublisherChunkZ;
+    private int lastChunkPublisherCenterX;
+    private int lastChunkPublisherCenterY;
+    private int lastChunkPublisherCenterZ;
     private int lastChunkPublisherRadius;
     private int lastChunkPublisherDimension;
     @Nullable
@@ -4808,19 +4814,23 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         return USE_SUB_CHUNK_REQUEST && this.protocol >= AbstractProtocol.PROTOCOL_118.getProtocolStart() /*&& (this.isBlobCacheAvailable() || !this.isNetEaseClient())*/;
     }
 
+    /**
+     * 判断当前协议版本是否拥有独立精确匹配的静态方块 runtimeId 调色板（而非回退旧版本静态表）。
+     * 1.21.120+（如网易 3.9/3.10 protocol 860/898）在未提供独立静态表前绕过 BlobCache 可能发送回退 runtimeId。
+     */
+    public boolean hasExactStaticBlockPalette() {
+        if (this.protocol >= AbstractProtocol.PROTOCOL_121_120.getProtocolStart()) {
+            StaticVersion version = this.getBlockVersion();
+            return version != null && version.getProtocol() == this.protocol;
+        }
+        return this.getBlockVersion() != null;
+    }
+
     protected boolean allowCenterChunkWithoutCache() {
         if (!CENTER_CHUNK_WITHOUT_CACHE) {
             return false;
         }
-        // 1.21.120+（如网易 3.9/3.10 protocol 860/898）尚无独立静态 runtimeId 调色板，回退使用 V1_21_111(_NETEASE)(844)；
-        // 中心区块绕过 Blob Cache 会直接发送旧序号 runtimeId，导致脚下区块方块错乱。
-        if (this.protocol >= AbstractProtocol.PROTOCOL_121_120.getProtocolStart()) {
-            StaticVersion version = this.getBlockVersion();
-            if (version == null || version.getProtocol() != this.protocol) {
-                return false;
-            }
-        }
-        return true;
+        return hasExactStaticBlockPalette();
     }
 
     @Override
@@ -5373,36 +5383,63 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         return !this.subChunkRequestQueue.isEmpty();
     }
 
+    /**
+     * 单 tick 允许处理的子区块列数上限；默认沿用 {@link #chunksPerTick}，高速玩法子类可按需放宽。
+     */
+    protected int getSubChunksPerTick() {
+        return this.chunksPerTick;
+    }
+
     @Override
     protected void processSubChunkRequest() {
-        if (!this.connected) {
+        if (!this.connected || this.subChunkRequestQueue.isEmpty()) {
             return;
         }
+        int budget = Math.max(1, this.getSubChunksPerTick());
         int count = 0;
 
-        ObjectIterator<Long2ObjectMap.Entry<IntSet>> iter = this.subChunkRequestQueue.long2ObjectEntrySet().iterator();
-        while (iter.hasNext()) {
-            if (count >= this.chunksPerTick) {
+        LongList indexes = new LongArrayList(this.subChunkRequestQueue.keySet());
+        indexes.unstableSort(this.chunkComparator.snapshot());
+
+        for (int i = 0, len = indexes.size(); i < len; i++) {
+            if (!this.connected || count >= budget) {
                 break;
             }
-
-            Long2ObjectMap.Entry<IntSet> entry = iter.next();
-            long index = entry.getLongKey();
+            long index = indexes.getLong(i);
+            IntSet newRequests = this.subChunkRequestQueue.remove(index);
+            if (newRequests == null || newRequests.isEmpty()) {
+                continue;
+            }
             int chunkX = Level.getHashX(index);
             int chunkZ = Level.getHashZ(index);
-            IntSet newRequests = entry.getValue();
 
-            if (this.level.requestSubChunks(chunkX, chunkZ, this, getDummyDimension())) {
-                IntSet requests = this.subChunkSendQueue.get(index);
-                if (requests == null) {
-                    requests = newRequests;
-                    this.subChunkSendQueue.put(index, requests);
-                } else {
-                    requests.addAll(newRequests);
+            // 先并入 subChunkSendQueue 再调用 requestSubChunks，以支持 Level 同 tick 缓存直发同步回调 sendSubChunks。
+            IntSet existing = this.subChunkSendQueue.get(index);
+            IntSet addedOnly = null;
+            if (existing == null) {
+                this.subChunkSendQueue.put(index, newRequests);
+            } else {
+                addedOnly = new IntOpenHashSet();
+                IntIterator addIter = newRequests.iterator();
+                while (addIter.hasNext()) {
+                    int y = addIter.nextInt();
+                    if (existing.add(y)) {
+                        addedOnly.add(y);
+                    }
                 }
+            }
 
+            if (this.level != null && this.level.requestSubChunks(chunkX, chunkZ, this, getDummyDimension())) {
                 ++count;
             } else {
+                if (existing == null) {
+                    this.subChunkSendQueue.remove(index);
+                } else if (addedOnly != null && !addedOnly.isEmpty()) {
+                    existing.removeAll(addedOnly);
+                    if (existing.isEmpty()) {
+                        this.subChunkSendQueue.remove(index);
+                    }
+                }
                 boolean playerNotFound = this.getLoaderId() <= 0;
 
                 IntIterator yIter = newRequests.iterator();
@@ -5424,7 +5461,6 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                     yIter.remove();
                 }
             }
-            iter.remove();
         }
     }
 
@@ -5696,26 +5732,67 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         this.dataPacket(pk);
     }
 
+    /**
+     * 高视距玩法可选自定义固定 Publisher 中心（方块坐标）；默认返回 null 跟随玩家当前区块。
+     */
+    @Nullable
+    protected BlockVector3 getCustomChunkPublisherCenter() {
+        return null;
+    }
+
+    /**
+     * 高视距玩法可选自定义 Publisher 半径（方块单位）；返回 <= 0 时沿用默认视距公式。
+     */
+    protected int getCustomChunkPublisherRadius() {
+        return -1;
+    }
+
     @Override
-    protected void noticeChunkPublisherUpdate() {
-        int chunkX = getChunkX();
-        int chunkZ = getChunkZ();
-        int centerX = (chunkX << 4) + 8;
-        int centerZ = (chunkZ << 4) + 8;
-        int radius = Math.min(Player.MAX_VIEW_DISTANCE, this.getViewDistance() + Math.max(0, this.getChunkUnloadHysteresis()) + 2) << 4;
+    protected int getChunkOrderCenterX() {
+        BlockVector3 customCenter = getCustomChunkPublisherCenter();
+        return customCenter != null ? (customCenter.x >> 4) : super.getChunkOrderCenterX();
+    }
+
+    @Override
+    protected int getChunkOrderCenterZ() {
+        BlockVector3 customCenter = getCustomChunkPublisherCenter();
+        return customCenter != null ? (customCenter.z >> 4) : super.getChunkOrderCenterZ();
+    }
+
+    @Override
+    public void noticeChunkPublisherUpdate() {
+        BlockVector3 customCenter = getCustomChunkPublisherCenter();
+        boolean isCustom = customCenter != null;
+        int chunkX = isCustom ? (customCenter.x >> 4) : getChunkX();
+        int chunkZ = isCustom ? (customCenter.z >> 4) : getChunkZ();
+        int centerX = isCustom ? customCenter.x : ((chunkX << 4) + 8);
+        int centerY = isCustom ? customCenter.y : getFloorY();
+        int centerZ = isCustom ? customCenter.z : ((chunkZ << 4) + 8);
+        int customRadius = getCustomChunkPublisherRadius();
+        int radius = customRadius > 0
+                ? Math.min(Player.MAX_VIEW_DISTANCE << 4, customRadius)
+                : (Math.min(Player.MAX_VIEW_DISTANCE, this.getViewDistance() + Math.max(0, this.getChunkUnloadHysteresis()) + 2) << 4);
         int dimension = getDummyDimension();
         Level currentLevel = this.level;
         if (this.chunkPublisherSent
+                && this.lastChunkPublisherCustom == isCustom
                 && this.lastChunkPublisherChunkX == chunkX
                 && this.lastChunkPublisherChunkZ == chunkZ
+                && (!isCustom || (this.lastChunkPublisherCenterX == centerX
+                        && this.lastChunkPublisherCenterY == centerY
+                        && this.lastChunkPublisherCenterZ == centerZ))
                 && this.lastChunkPublisherRadius == radius
                 && this.lastChunkPublisherDimension == dimension
                 && this.lastChunkPublisherLevel == currentLevel) {
             return;
         }
         this.chunkPublisherSent = true;
+        this.lastChunkPublisherCustom = isCustom;
         this.lastChunkPublisherChunkX = chunkX;
         this.lastChunkPublisherChunkZ = chunkZ;
+        this.lastChunkPublisherCenterX = centerX;
+        this.lastChunkPublisherCenterY = centerY;
+        this.lastChunkPublisherCenterZ = centerZ;
         this.lastChunkPublisherRadius = radius;
         this.lastChunkPublisherDimension = dimension;
         this.lastChunkPublisherLevel = currentLevel;
@@ -5723,7 +5800,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         if (isNetEaseClient() && getProtocol() >= AbstractProtocol.PROTOCOL_118_30_NE.getProtocolStart()) {
             NetworkChunkPublisherUpdatePacket11830NE packet = new NetworkChunkPublisherUpdatePacket11830NE();
             packet.x = centerX;
-            packet.y = getFloorY();
+            packet.y = centerY;
             packet.z = centerZ;
             packet.radius = radius;
             packet.neteaseMode = isNetEaseClient();
@@ -5738,7 +5815,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
         NetworkChunkPublisherUpdatePacket11920 packet = new NetworkChunkPublisherUpdatePacket11920();
         packet.x = centerX;
-        packet.y = getFloorY();
+        packet.y = centerY;
         packet.z = centerZ;
         packet.radius = radius;
         dataPacket(packet);
