@@ -7,6 +7,9 @@ import cn.nukkit.network.Compressor;
 import cn.nukkit.level.Dimension;
 import cn.nukkit.level.GlobalBlockPaletteInterface.StaticVersion;
 import cn.nukkit.level.Level;
+import org.itxtech.synapseapi.multiprotocol.protocol18.protocol.NetworkChunkPublisherUpdatePacket18;
+import cn.nukkit.math.BlockVector3;
+import cn.nukkit.level.HeightRange;
 import cn.nukkit.level.format.generic.ChunkBlobCache;
 import cn.nukkit.level.format.generic.ChunkCachedData;
 import cn.nukkit.network.protocol.ChunkRadiusUpdatedPacket;
@@ -269,9 +272,66 @@ class SynapseChunkPublisherAndViewDistanceTest {
         }
     }
 
+
+    @Test
+    void legacyProtocolUsesCustomChunkPublisherCenterAndRadius() {
+        Server server = mock(Server.class);
+        Level level = mock(Level.class);
+        List<DataPacket> sent = new ArrayList<>();
+        ProbePlayer116100 player = createPlayer(server, level, sent);
+        player.setProtocolAndBlockVersion(AbstractProtocol.PROTOCOL_118_30.getProtocolStart(), null);
+        player.x = 0.5;
+        player.y = 65.0;
+        player.z = -9.5;
+        player.setInitialRadii(40, 40);
+        player.customPublisherCenter = new BlockVector3(0, 65, 528);
+        player.customPublisherRadius = 39 << 4;
+
+        player.noticeChunkPublisherUpdate();
+        assertEquals(1, sent.size());
+        NetworkChunkPublisherUpdatePacket18 pk = assertInstanceOf(NetworkChunkPublisherUpdatePacket18.class, sent.get(0));
+        assertEquals(new BlockVector3(0, 65, 528), pk.position);
+        assertEquals(39 << 4, pk.radius);
+
+        // Moving custom center triggers a fresh legacy packet instead of staying frozen on stale dedup cache
+        sent.clear();
+        player.customPublisherCenter = new BlockVector3(16, 70, 544);
+        player.noticeChunkPublisherUpdate();
+        assertEquals(1, sent.size());
+        NetworkChunkPublisherUpdatePacket18 pk2 = assertInstanceOf(NetworkChunkPublisherUpdatePacket18.class, sent.get(0));
+        assertEquals(new BlockVector3(16, 70, 544), pk2.position);
+        assertEquals(39 << 4, pk2.radius);
+    }
+
+    @Test
+    void handleSubChunkRequestUsesCustomChunkOrderCenter() {
+        Server server = mock(Server.class);
+        Level level = mock(Level.class);
+        when(level.getHeightRange()).thenReturn(HeightRange.blockY(-64, 320));
+        List<DataPacket> sent = new ArrayList<>();
+        ProbePlayer116100 player = createPlayer(server, level, sent);
+        player.x = 0.5;
+        player.y = 65.0;
+        player.z = -9.5; // chunkZ = -1
+        player.setInitialRadii(40, 40);
+        player.customPublisherCenter = new BlockVector3(0, 65, 528); // chunkZ = 33
+        player.customPublisherRadius = 39 << 4;
+        doReturn(1).when(player).getLoaderId();
+
+        // Managed chunk (0, 50) is 17 chunks from custom center (0, 33), though 51 chunks from player chunkZ=-1
+        assertTrue(player.handleSubChunkRequest(0, 0, 4, 50));
+        assertTrue(sent.isEmpty(), "Accepted subchunk request must not send NO_SUCH_CHUNK");
+
+        // Out-of-bounds relative to custom center (0, 33) + radius(40) + threshold(2) = 75 -> z=80 rejected
+        assertFalse(player.handleSubChunkRequest(0, 0, 4, 80));
+        assertEquals(1, sent.size());
+    }
+
     static class ProbePlayer116100 extends SynapsePlayer116100 {
         int hysteresis;
         int maxRadiusOverride = -1;
+        BlockVector3 customPublisherCenter;
+        int customPublisherRadius = -1;
 
         ProbePlayer116100() {
             super(null, null, 0L, new InetSocketAddress("127.0.0.1", 19132));
@@ -287,6 +347,18 @@ class SynapseChunkPublisherAndViewDistanceTest {
             this.transferDimension = -1;
             this.usedChunks = new Long2BooleanOpenHashMap();
             this.loadQueue = new Long2IntOpenHashMap();
+            setFinalField("subChunkSendQueue", new Long2ObjectOpenHashMap<>());
+            setFinalField("subChunkRequestQueue", new Long2ObjectOpenHashMap<>());
+        }
+
+        private void setFinalField(String name, Object value) {
+            try {
+                java.lang.reflect.Field field = SynapsePlayer116100.class.getDeclaredField(name);
+                field.setAccessible(true);
+                field.set(this, value);
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
         }
 
         void setProtocolAndBlockVersion(int proto, StaticVersion version) {
@@ -319,6 +391,16 @@ class SynapseChunkPublisherAndViewDistanceTest {
         @Override
         public int getMaxChunkRadiusOverride() {
             return maxRadiusOverride;
+        }
+
+        @Override
+        protected BlockVector3 getCustomChunkPublisherCenter() {
+            return customPublisherCenter;
+        }
+
+        @Override
+        protected int getCustomChunkPublisherRadius() {
+            return customPublisherRadius;
         }
     }
 }

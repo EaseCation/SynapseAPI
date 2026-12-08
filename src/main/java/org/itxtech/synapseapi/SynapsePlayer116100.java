@@ -116,6 +116,7 @@ import org.itxtech.synapseapi.multiprotocol.protocol11810.protocol.SubChunkReque
 import org.itxtech.synapseapi.multiprotocol.protocol11830.protocol.ChangeMobPropertyPacket11830;
 import org.itxtech.synapseapi.multiprotocol.protocol11830.protocol.SpawnParticleEffectPacket11830;
 import org.itxtech.synapseapi.multiprotocol.protocol11830.protocol.StartGamePacket11830;
+import org.itxtech.synapseapi.multiprotocol.protocol18.protocol.NetworkChunkPublisherUpdatePacket18;
 import org.itxtech.synapseapi.multiprotocol.protocol11830ne.protocol.NetworkChunkPublisherUpdatePacket11830NE;
 import org.itxtech.synapseapi.multiprotocol.protocol11830ne.protocol.StartGamePacket11830NE;
 import org.itxtech.synapseapi.multiprotocol.protocol119.protocol.PlayerActionPacket119;
@@ -4823,7 +4824,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             StaticVersion version = this.getBlockVersion();
             return version != null && version.getProtocol() == this.protocol;
         }
-        return this.getBlockVersion() != null;
+        return true;
     }
 
     protected boolean allowCenterChunkWithoutCache() {
@@ -5520,10 +5521,14 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             return false;
         }
 
-        int chunkX = getChunkX();
-        int chunkZ = getChunkZ();
+        int chunkX = getChunkOrderCenterX();
+        int chunkZ = getChunkOrderCenterZ();
         int chunkRadius = getViewDistance();
-        final int threshold = 2;
+        int customRadius = getCustomChunkPublisherRadius();
+        if (customRadius > 0) {
+            chunkRadius = Math.max(chunkRadius, Math.min(Player.MAX_VIEW_DISTANCE, (customRadius + 15) >> 4));
+        }
+        final int threshold = 2 + Math.max(0, this.getChunkUnloadHysteresis());
         if (subChunkX > chunkX + chunkRadius + threshold || subChunkX < chunkX - chunkRadius - threshold || subChunkZ > chunkZ + chunkRadius + threshold || subChunkZ < chunkZ - chunkRadius - threshold) {
             SubChunkPacket pk = this.createSubChunkPacket();
             pk.dimension = dimension;
@@ -5747,16 +5752,14 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         return -1;
     }
 
-    @Override
     protected int getChunkOrderCenterX() {
         BlockVector3 customCenter = getCustomChunkPublisherCenter();
-        return customCenter != null ? (customCenter.x >> 4) : super.getChunkOrderCenterX();
+        return customCenter != null ? (customCenter.x >> 4) : this.getChunkX();
     }
 
-    @Override
     protected int getChunkOrderCenterZ() {
         BlockVector3 customCenter = getCustomChunkPublisherCenter();
-        return customCenter != null ? (customCenter.z >> 4) : super.getChunkOrderCenterZ();
+        return customCenter != null ? (customCenter.z >> 4) : this.getChunkZ();
     }
 
     @Override
@@ -5809,7 +5812,10 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         }
 
         if (this.getProtocol() < AbstractProtocol.PROTOCOL_119_20.getProtocolStart()) {
-            super.noticeChunkPublisherUpdate();
+            NetworkChunkPublisherUpdatePacket18 packet = new NetworkChunkPublisherUpdatePacket18();
+            packet.position = new BlockVector3(centerX, centerY, centerZ);
+            packet.radius = radius;
+            dataPacket(packet);
             return;
         }
 
