@@ -279,16 +279,16 @@ class SynapseChunkPublisherAndViewDistanceTest {
         ProbePlayer116100 player = createPlayer(server, level, sent);
         player.x = 8.0;
         player.y = 65.0;
-        player.z = 8.0; // chunk (0, 0)
+        player.z = 8.0; // 区块 (0, 0)
         player.setInitialRadii(10, 10);
         player.hysteresis = 2;
         doReturn(1).when(player).getLoaderId();
 
-        // Within radius(10) + threshold(2 + hysteresis 2) = 14 -> accepted
+        // 位于半径（10）+ 阈值（2 + 迟滞 2）= 14 以内时允许请求
         assertTrue(player.handleSubChunkRequest(0, 0, 4, 14));
         assertTrue(sent.isEmpty(), "Accepted subchunk request within hysteresis band must not send NO_SUCH_CHUNK");
 
-        // Beyond radius(10) + threshold(4) = 14 -> rejected with NO_SUCH_CHUNK
+        // 超出半径（10）+ 阈值（4）= 14 时拒绝并回复 NO_SUCH_CHUNK
         assertFalse(player.handleSubChunkRequest(0, 0, 4, 15));
         assertEquals(1, sent.size());
     }
@@ -311,18 +311,8 @@ class SynapseChunkPublisherAndViewDistanceTest {
             this.transferDimension = -1;
             this.usedChunks = new Long2BooleanOpenHashMap();
             this.loadQueue = new Long2IntOpenHashMap();
-            setFinalField("subChunkSendQueue", new Long2ObjectOpenHashMap<>());
-            setFinalField("subChunkRequestQueue", new Long2ObjectOpenHashMap<>());
-        }
-
-        private void setFinalField(String name, Object value) {
-            try {
-                java.lang.reflect.Field field = SynapsePlayer116100.class.getDeclaredField(name);
-                field.setAccessible(true);
-                field.set(this, value);
-            } catch (ReflectiveOperationException e) {
-                throw new AssertionError(e);
-            }
+            this.subChunkSendQueue = new Long2ObjectOpenHashMap<>();
+            this.subChunkRequestQueue = new Long2ObjectOpenHashMap<>();
         }
 
         void setProtocolAndBlockVersion(int proto, StaticVersion version) {

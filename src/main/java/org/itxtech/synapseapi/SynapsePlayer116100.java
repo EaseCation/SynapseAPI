@@ -233,8 +233,8 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             0, // no layers - client will treat this as all-air
     };
 
-    protected final Long2ObjectMap<IntSet> subChunkRequestQueue = new Long2ObjectOpenHashMap<>();
-    protected final Long2ObjectMap<IntSet> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
+    protected Long2ObjectMap<IntSet> subChunkRequestQueue = new Long2ObjectOpenHashMap<>();
+    protected Long2ObjectMap<IntSet> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
 
     public NPCDialoguePlayerHandler npcDialoguePlayerHandler;
 
