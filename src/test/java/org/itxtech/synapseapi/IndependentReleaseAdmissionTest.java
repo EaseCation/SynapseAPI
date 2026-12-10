@@ -2,6 +2,7 @@ package org.itxtech.synapseapi;
 
 import cn.nukkit.AdventureSettings;
 import cn.nukkit.Server;
+import cn.nukkit.data.ServerConfiguration;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.event.server.DataPacketReceiveEvent;
 import cn.nukkit.inventory.ItemUseHand;
@@ -75,18 +76,33 @@ class IndependentReleaseAdmissionTest {
         check(state, enabled, 975);
     }
 
+    @Test void authoritativeReleaseAlsoNotifiesPluginsOnce() {
+        for (int protocol : List.of(975, 1001)) {
+            check("cancel-duplicate", false, protocol, true);
+            check("cancel-duplicate", true, protocol, true);
+        }
+    }
+
     private void check(String state, boolean enabled, int protocol) {
+        check(state, enabled, protocol, false);
+    }
+
+    private void check(String state, boolean enabled, int protocol, boolean authoritativeInventory) {
         Server server = mock(Server.class);
         PluginManager plugins = mock(PluginManager.class);
         PlayerInputProcessor processor = mock(PlayerInputProcessor.class);
         PlayerInventory inventory = mock(PlayerInventory.class);
-        EmbeddedUseLifecycleAdmissionTest.ProbePlayer player = mock(EmbeddedUseLifecycleAdmissionTest.ProbePlayer.class, CALLS_REAL_METHODS);
         try (MockedStatic<Server> global = mockStatic(Server.class)) {
             global.when(Server::getInstance).thenReturn(server);
             when(server.getPluginManager()).thenReturn(plugins);
             when(server.getPlayerInputProcessor()).thenReturn(processor);
             when(server.getLogger()).thenReturn(mock(MainLogger.class));
             when(server.isPrimaryThread()).thenReturn(true);
+            when(server.getConfiguration()).thenReturn(mock(ServerConfiguration.class));
+            EmbeddedUseLifecycleAdmissionTest.ProbePlayer player = spy(new EmbeddedUseLifecycleAdmissionTest.ProbePlayer());
+            doReturn(authoritativeInventory).when(player).isServerAuthoritativeInventoryEnabled();
+            when(inventory.isHotbarSlot(0)).thenReturn(true);
+            doReturn(null).when(player).getInventorySlotDisplay(inventory, 0);
             player.configure(server, mock(Level.class), inventory, mock(PlayerOffhandInventory.class), 1500);
             doReturn(protocol).when(player).getProtocol();
             doReturn(enabled).when(player).isMainThreadInputEnabled();
