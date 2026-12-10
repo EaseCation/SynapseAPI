@@ -910,8 +910,6 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 						break;
 					}
 					case InventoryTransactionPacket116.TYPE_RELEASE_ITEM: {
-						// 新模式已在事务入口完成全部包监听，不能重复派发释放事件。
-						if (!this.isMainThreadInputEnabled() && !callPacketReceiveEvent(packet)) break;
 						if (this.isSpectator()) {
 							this.sendAllInventories();
 							break packetswitch;

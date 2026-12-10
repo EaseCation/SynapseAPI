@@ -20,10 +20,12 @@ import cn.nukkit.network.input.InputValidationResult;
 import cn.nukkit.network.input.PlayerInputProcessor;
 import cn.nukkit.network.input.ServerInputDispatcher;
 import cn.nukkit.network.input.ServerInputTask;
+import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.network.protocol.types.NetworkInventoryAction;
 import cn.nukkit.plugin.PluginManager;
 import cn.nukkit.utils.MainLogger;
 import org.itxtech.synapseapi.multiprotocol.protocol116.protocol.InventoryTransactionPacket116;
+import org.itxtech.synapseapi.multiprotocol.protocol12630.protocol.InventoryTransactionPacket12630;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
@@ -60,7 +62,20 @@ class IndependentReleaseAdmissionTest {
         }
     }
 
+    @Test void admittedReleaseDoesNotNotifyTheSamePacketTwice() {
+        for (int protocol : List.of(975, 1001)) {
+            check("cancel-duplicate", false, protocol);
+            check("cancel", false, protocol);
+            check("release-false", false, protocol);
+            check("cancel-duplicate", true, protocol);
+        }
+    }
+
     private void check(String state, boolean enabled) {
+        check(state, enabled, 975);
+    }
+
+    private void check(String state, boolean enabled, int protocol) {
         Server server = mock(Server.class);
         PluginManager plugins = mock(PluginManager.class);
         PlayerInputProcessor processor = mock(PlayerInputProcessor.class);
@@ -73,7 +88,7 @@ class IndependentReleaseAdmissionTest {
             when(server.getLogger()).thenReturn(mock(MainLogger.class));
             when(server.isPrimaryThread()).thenReturn(true);
             player.configure(server, mock(Level.class), inventory, mock(PlayerOffhandInventory.class), 1500);
-            doReturn(975).when(player).getProtocol();
+            doReturn(protocol).when(player).getProtocol();
             doReturn(enabled).when(player).isMainThreadInputEnabled();
             doReturn(!state.equals("uninitialized")).when(player).isInitialized();
             doReturn(true).when(player).isOnline();
@@ -106,10 +121,18 @@ class IndependentReleaseAdmissionTest {
             EnchantTransaction enchant = state.equals("enchant") ? mock(EnchantTransaction.class) : null;
             RepairItemTransaction repair = state.equals("repair") ? mock(RepairItemTransaction.class) : null;
             player.setPendingTransactions(craft, enchant, repair);
+            ReleaseItemData data = new ReleaseItemData();
+            data.actionType = state.equals("consume") ? InventoryTransactionPacket116.RELEASE_ITEM_ACTION_CONSUME : InventoryTransactionPacket116.RELEASE_ITEM_ACTION_RELEASE;
+            data.headRot = new Vector3();
+            DataPacket packet = releasePacket(protocol, data);
             List<String> order = new ArrayList<>();
             doAnswer(call -> {
-                if (call.getArgument(0) instanceof DataPacketReceiveEvent event) {
-                    order.add("event"); if (state.equals("cancel")) event.setCancelled();
+                if (call.getArgument(0) instanceof DataPacketReceiveEvent event && event.getPacket() == packet) {
+                    boolean duplicate = order.contains("event");
+                    order.add("event");
+                    if (state.equals("cancel") || state.equals("cancel-duplicate") && duplicate) {
+                        event.setCancelled();
+                    }
                 }
                 return null;
             }).when(plugins).callEvent(any());
@@ -126,12 +149,7 @@ class IndependentReleaseAdmissionTest {
                 assertTrue(elapsed >= 29 && elapsed <= (System.currentTimeMillis() - clock) / 50 + 1);
                 order.add("release"); return !state.equals("release-false");
             }).when(item).onRelease(eq(player), anyInt(), any(Vector3.class));
-            ReleaseItemData data = new ReleaseItemData();
-            data.actionType = state.equals("consume") ? InventoryTransactionPacket116.RELEASE_ITEM_ACTION_CONSUME : InventoryTransactionPacket116.RELEASE_ITEM_ACTION_RELEASE;
-            data.itemInHand = item.clone();data.headRot = new Vector3();
-            InventoryTransactionPacket116 packet = new InventoryTransactionPacket116();
-            packet.transactionType = InventoryTransactionPacket116.TYPE_RELEASE_ITEM;
-            packet.transactionData = data;packet.actions = new NetworkInventoryAction[0];
+            data.itemInHand = item.clone();
             assertTrue(BetweenTickPackets.supports(packet));
             if (enabled) {
                 ServerInputDispatcher dispatcher = new ServerInputDispatcher(Thread.currentThread(), 16, 4096, 16, 4096, error -> fail(error));
@@ -146,18 +164,35 @@ class IndependentReleaseAdmissionTest {
                 assertEquals(0, dispatcher.snapshot().queuedTasks());dispatcher.close();
             } else player.handleDataPacket(packet);
             boolean releases = !List.of("cancel", "not-using", "spectator", "consume", "retired", "uninitialized", "rejected").contains(state);
+            if (releases || state.equals("consume") || state.equals("not-using")) {
+                assertFalse(using.get(), state + ", protocol " + protocol + ": release must clear item use");
+            }
+            if (state.equals("cancel")) assertTrue(using.get());
             verify(item, times(releases ? 1 : 0)).onRelease(eq(player), anyInt(), any(Vector3.class));
-            if (releases || state.equals("consume") || state.equals("not-using")) assertFalse(using.get());
             if (state.equals("release-false") || state.equals("not-using")) verify(inventory).sendContents(player);
             assertTrue(player.pendingTransactionsAre(craft, null, repair));
             if (craft != null) { verify(craft, never()).execute();verify(craft, never()).addAction(any()); }
             if (enchant != null) { verify(enchant, never()).execute();verify(player).removeAllWindows(false);verify(player).sendAllInventories(); }
             if (repair != null) { verify(repair, never()).execute();verify(repair, never()).addAction(any()); }
             int entries = state.equals("uninitialized") || enabled && state.equals("retired") ? 0 : 1;
-            int packetEvents = !enabled && entries != 0 && !state.equals("cancel") ? 2 : entries;
-            verify(plugins, times(packetEvents)).callEvent(any(DataPacketReceiveEvent.class));
+            verify(plugins, times(entries)).callEvent(any(DataPacketReceiveEvent.class));
             verify(processor, times(enabled ? entries : 0)).validateReceivedPacket(eq(player), eq(packet), anyBoolean());
             verify(player, never()).onUpdate(anyInt());
         }
+    }
+
+    private static DataPacket releasePacket(int protocol, ReleaseItemData data) {
+        if (protocol == 1001) {
+            InventoryTransactionPacket12630 packet = new InventoryTransactionPacket12630();
+            packet.transactionType = InventoryTransactionPacket12630.TYPE_RELEASE_ITEM;
+            packet.transactionData = data;
+            packet.actions = new NetworkInventoryAction[0];
+            return packet;
+        }
+        InventoryTransactionPacket116 packet = new InventoryTransactionPacket116();
+        packet.transactionType = InventoryTransactionPacket116.TYPE_RELEASE_ITEM;
+        packet.transactionData = data;
+        packet.actions = new NetworkInventoryAction[0];
+        return packet;
     }
 }
