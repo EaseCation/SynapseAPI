@@ -4002,16 +4002,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                                             break packetswitch;
                                         }
 
-                                        if (!this.isUsingItem()) {
-                                            this.setUsingItem(item.canRelease() || explicitShieldUse);
-                                            break packetswitch;
-                                        }
-
-                                        // Used item
-                                        //int ticksUsed = this.server.getTick() - this.startAction;
-                                        int ticksUsed = (int) (System.currentTimeMillis() - this.startActionTimestamp) / 50;
-
-                                        this.completeItemUse(item, ticksUsed, explicitShieldUse);
+                                        this.startOrCompleteItemUse(item, explicitShieldUse);
                                     }
 
                                     break packetswitch;
