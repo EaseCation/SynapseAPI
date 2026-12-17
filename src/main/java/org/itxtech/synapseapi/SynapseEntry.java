@@ -94,6 +94,9 @@ public class SynapseEntry {
         PACKET_COUNT_LIMIT[ProtocolInfo.NETWORK_STACK_LATENCY_PACKET] = 50;
         PACKET_COUNT_LIMIT[ProtocolInfo.SET_ACTOR_LINK_PACKET] = 50;
         PACKET_COUNT_LIMIT[ProtocolInfo.MAP_INFO_REQUEST_PACKET] = 64;
+        // 客户端抖动攒包时单批可能包含多帧输入或区块缓存确认，默认 10 过低会导致静默丢包与拉回
+        PACKET_COUNT_LIMIT[ProtocolInfo.PLAYER_AUTH_INPUT_PACKET] = 64;
+        PACKET_COUNT_LIMIT[ProtocolInfo.CLIENT_CACHE_BLOB_STATUS_PACKET] = 64;
     }
 
     private final SynapseAPI synapse;

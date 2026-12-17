@@ -4810,19 +4810,55 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         return USE_SUB_CHUNK_REQUEST && this.protocol >= AbstractProtocol.PROTOCOL_118.getProtocolStart() /*&& (this.isBlobCacheAvailable() || !this.isNetEaseClient())*/;
     }
 
+    /**
+     * 当前客户端是否存在与协议号精确匹配的静态方块 runtimeId 调色板。
+     * 1.21.120+（如网易 3.9/3.10 protocol 860/898）尚无独立静态表、回退使用 844，直接发 runtimeId 会导致方块错乱。
+     */
+    protected boolean hasExactStaticBlockPalette() {
+        if (this.protocol >= AbstractProtocol.PROTOCOL_121_120.getProtocolStart()) {
+            StaticVersion version = this.getBlockVersion();
+            return version != null && version.getProtocol() == this.protocol;
+        }
+        return true;
+    }
+
+    /**
+     * 从 ChunkBlobCache 组装内联持久化 NBT 子区块负载（方块数据 + 子区块方块实体），
+     * 供关闭 BlobCache 且缺少精确静态 runtimeId 调色板的客户端直发使用，消除缺失回传往返且不依赖序号表。
+     */
+    @Nullable
+    private byte[] buildPersistentSubChunkPayload(@Nullable ChunkBlobCache blobCache, int index) {
+        if (blobCache == null || index < 0) {
+            return null;
+        }
+        boolean useModern = getProtocol() >= AbstractProtocol.PROTOCOL_121_40.getProtocolStart();
+        long[] ids = useModern ? blobCache.getBlobIds() : blobCache.getBlobIdsLegacy();
+        Long2ObjectMap<byte[]> blobs = useModern ? blobCache.getBlobs() : blobCache.getBlobsLegacy();
+        if (ids == null || blobs == null || index >= ids.length) {
+            return null;
+        }
+        byte[] subChunkBlocks = blobs.get(ids[index]);
+        if (subChunkBlocks == null) {
+            return null;
+        }
+        byte[][] subChunkBlockEntities = blobCache.getSubChunkPayloads();
+        byte[] blockEntities = (subChunkBlockEntities != null && index < subChunkBlockEntities.length)
+                ? subChunkBlockEntities[index]
+                : null;
+        if (blockEntities == null || blockEntities.length == 0) {
+            return subChunkBlocks;
+        }
+        byte[] merged = new byte[subChunkBlocks.length + blockEntities.length];
+        System.arraycopy(subChunkBlocks, 0, merged, 0, subChunkBlocks.length);
+        System.arraycopy(blockEntities, 0, merged, subChunkBlocks.length, blockEntities.length);
+        return merged;
+    }
+
     protected boolean allowCenterChunkWithoutCache() {
         if (!CENTER_CHUNK_WITHOUT_CACHE) {
             return false;
         }
-        // 1.21.120+（如网易 3.9/3.10 protocol 860/898）尚无独立静态 runtimeId 调色板，回退使用 V1_21_111(_NETEASE)(844)；
-        // 中心区块绕过 Blob Cache 会直接发送旧序号 runtimeId，导致脚下区块方块错乱。
-        if (this.protocol >= AbstractProtocol.PROTOCOL_121_120.getProtocolStart()) {
-            StaticVersion version = this.getBlockVersion();
-            if (version == null || version.getProtocol() != this.protocol) {
-                return false;
-            }
-        }
-        return true;
+        return this.hasExactStaticBlockPalette();
     }
 
     @Override
@@ -4847,7 +4883,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         boolean centerChunk = !this.isNeedLevelChangeLoadScreen() && allowCenterWithoutCache && this.getChunkX() == x && this.getChunkZ() == z;
 
         if (!this.isSubChunkRequestAvailable()) {
-            if (this.isBlobCacheAvailable() && (!centerChunk || !allowCenterWithoutCache) && !this.isBlobCacheDisabled()) {
+            if (this.isBlobCacheAvailable() && (!centerChunk || !allowCenterWithoutCache) && (!this.isBlobCacheDisabled() || !this.hasExactStaticBlockPalette())) {
                 ChunkBlobCache blobCache = cachedData.getBlobCache();
                 long[] blobIds;
                 Long2ObjectMap<byte[]> blobs;
@@ -4979,7 +5015,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         if (!this.isSubChunkRequestAvailable()) {
             centerChunk = this.getChunkX() == x && this.getChunkZ() == z;
 
-            if (this.isBlobCacheAvailable() && (!centerChunk || !allowCenterWithoutCache) && !this.isBlobCacheDisabled()) {
+            if (this.isBlobCacheAvailable() && (!centerChunk || !allowCenterWithoutCache) && (!this.isBlobCacheDisabled() || !this.hasExactStaticBlockPalette())) {
                 ChunkBlobCache blobCache = cachedData.getBlobCache();
                 long[] blobIds;
                 Long2ObjectMap<byte[]> blobs;
@@ -5142,6 +5178,9 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 pk.data = blobCache.getSubChunkPayloads()[index];
                 pk.blobId = hash;
                 pk.cacheEnabled = true;
+            } else if (!this.hasExactStaticBlockPalette()) {
+                byte[] persistentPayload = this.buildPersistentSubChunkPayload(blobCache, index);
+                pk.data = persistentPayload != null ? persistentPayload : payloads[index];
             } else {
                 pk.data = payloads[index];
             }
@@ -5272,6 +5311,36 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 pk.heightMap = heightMap[index];
                 this.dataPacket(pk);
                 if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+            } else if (!this.hasExactStaticBlockPalette()) {
+                byte[] persistentPayload = this.buildPersistentSubChunkPayload(blobCache, index);
+                if (persistentPayload != null) {
+                    SubChunkPacket pk = this.createSubChunkPacket();
+                    pk.dimension = dimension;
+                    pk.subChunkX = x;
+                    pk.subChunkY = y;
+                    pk.subChunkZ = z;
+                    pk.data = persistentPayload;
+                    pk.heightMapType = heightMapType[index];
+                    pk.heightMap = heightMap[index];
+                    this.dataPacket(pk);
+                    if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+                } else if (isNeedLevelChangeLoadScreen()) {
+                    SubChunkPacket uncompressed = packetsUncompressed[index];
+                    SubChunkPacket pk = this.createSubChunkPacket();
+                    pk.dimension = dimension;
+                    pk.subChunkX = uncompressed.subChunkX;
+                    pk.subChunkY = uncompressed.subChunkY;
+                    pk.subChunkZ = uncompressed.subChunkZ;
+                    pk.data = uncompressed.data;
+                    pk.requestResult = uncompressed.requestResult;
+                    pk.heightMapType = uncompressed.heightMapType;
+                    pk.heightMap = uncompressed.heightMap;
+                    this.dataPacket(pk);
+                    if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+                } else {
+                    this.dataPacket(packets[index]);
+                    if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+                }
             } else if (isNeedLevelChangeLoadScreen()) {
                 SubChunkPacket uncompressed = packetsUncompressed[index];
 
