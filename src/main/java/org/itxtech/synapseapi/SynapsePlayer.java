@@ -142,6 +142,8 @@ public class SynapsePlayer extends Player {
     protected final JsonObject transferExtra = new JsonObject();
     private final AtomicBoolean transferInProgress = new AtomicBoolean();
     private volatile boolean inputTransferCommitted;
+    private static final long NO_PENDING_CRAWL_STOP = -1;
+    private long pendingCrawlStopEpoch = NO_PENDING_CRAWL_STOP;
     protected int dummyDimension;
     protected int transferDimension = -1;
     protected int loadingScreenId = ThreadLocalRandom.current().nextInt(0xffff, 0xfffffff);
@@ -2062,9 +2064,71 @@ public class SynapsePlayer extends Player {
     }
 
     @Override
+    public boolean setCrawling(boolean value) {
+        this.pendingCrawlStopEpoch = NO_PENDING_CRAWL_STOP;
+        return super.setCrawling(value);
+    }
+
+    protected final void handleCrawlToggle(boolean crawling) {
+        long epoch = this.getMovementEpoch();
+        if (crawling || this.pendingCrawlStopEpoch != epoch) {
+            this.pendingCrawlStopEpoch = NO_PENDING_CRAWL_STOP;
+        }
+        if (this.isCrawling() == crawling || this.pendingCrawlStopEpoch == epoch) {
+            return;
+        }
+        PlayerToggleCrawlEvent event = new PlayerToggleCrawlEvent(this, crawling);
+        this.server.getPluginManager().callEvent(event);
+        if (crawling ? !this.canContinueInputState() : !this.isCrawlRequestCurrent(epoch)) {
+            return;
+        }
+        if (event.isCancelled()) {
+            this.sendData(this);
+        } else if (crawling) {
+            this.setCrawling(true);
+        } else {
+            this.pendingCrawlStopEpoch = epoch;
+            this.finishCrawlStop();
+            if (this.pendingCrawlStopEpoch == epoch) {
+                this.sendData(this);
+            }
+        }
+    }
+
+    private boolean isCrawlRequestCurrent(long epoch) {
+        return this.getMovementEpoch() == epoch && this.isCurrentInputPosition()
+                && this.spawned && this.isAlive() && this.isOnline()
+                && this.teleportPosition == null && this.canContinueInputState();
+    }
+
+    private void finishCrawlStop() {
+        long epoch = this.pendingCrawlStopEpoch;
+        if (epoch == NO_PENDING_CRAWL_STOP) {
+            return;
+        }
+        if (!this.isCrawlRequestCurrent(epoch) || !this.isCrawling()) {
+            this.pendingCrawlStopEpoch = NO_PENDING_CRAWL_STOP;
+            return;
+        }
+
+        // 游泳和滑翔自身会保持低姿态。其余情况检查退出后的实际身高。
+        if (!this.isSleeping() && !this.isSwimming() && !this.isGliding()) {
+            float height = this.isSneaking() ? (this.getProtocol() < 594 ? 1.65f : 1.49f) : 1.8f;
+            double radius = (this.getWidth() * this.scale) / 2d;
+            if (this.level.hasCollision(new SimpleAxisAlignedBB(this.x - radius, this.y, this.z - radius,
+                    this.x + radius, this.y + height * this.scale, this.z + radius))) {
+                return;
+            }
+        }
+        this.setCrawling(false);
+    }
+
+    @Override
     protected void processMovement(int tickDiff) {
-        if (!this.isSynapseLogin || !this.synapseEntry.isMainThreadInputEnabled()) {
-            super.processMovement(tickDiff);
+        if (!this.isMainThreadInputEnabled()) {
+            if (this.commitPendingMovement(tickDiff, false) == MovementCommitResult.APPLIED) {
+                this.finishCrawlStop();
+            }
             return;
         }
         this.completeInputMovement(tickDiff);
@@ -2095,9 +2159,11 @@ public class SynapsePlayer extends Player {
         if (processor != null && result != MovementCommitResult.NO_PENDING && !this.isClosed()) {
             processor.onMovementCommitted(this, commit);
         }
-        if (result == MovementCommitResult.APPLIED && !this.isClosed()
-                && commit.isCurrent(this)) {
-            this.addMovement(commit.x(), commit.y(), commit.z(), commit.yaw(), commit.pitch(), commit.yaw());
+        if (result == MovementCommitResult.APPLIED && commit.isCurrent(this)) {
+            this.finishCrawlStop();
+            if (commit.isCurrent(this)) {
+                this.addMovement(commit.x(), commit.y(), commit.z(), commit.yaw(), commit.pitch(), commit.yaw());
+            }
         }
         return commit;
     }
