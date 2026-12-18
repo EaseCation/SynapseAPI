@@ -4811,18 +4811,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
     }
 
     protected boolean allowCenterChunkWithoutCache() {
-        if (!CENTER_CHUNK_WITHOUT_CACHE) {
-            return false;
-        }
-        // 1.21.120+（如网易 3.9/3.10 protocol 860/898）尚无独立静态 runtimeId 调色板，回退使用 V1_21_111(_NETEASE)(844)；
-        // 中心区块绕过 Blob Cache 会直接发送旧序号 runtimeId，导致脚下区块方块错乱。
-        if (this.protocol >= AbstractProtocol.PROTOCOL_121_120.getProtocolStart()) {
-            StaticVersion version = this.getBlockVersion();
-            if (version == null || version.getProtocol() != this.protocol) {
-                return false;
-            }
-        }
-        return true;
+        return CENTER_CHUNK_WITHOUT_CACHE;
     }
 
     @Override
