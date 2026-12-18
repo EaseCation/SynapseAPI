@@ -211,7 +211,7 @@ class SynapseChunkPublisherAndViewDistanceTest {
     }
 
     @Test
-    void netease860And898KeepBlobCacheEnabledOnCenterChunkInBothCachedAndUncachedPaths() {
+    void netease860And898AllowCenterChunkWithoutBlobCacheWhenSharingV121111Palette() {
         for (int proto : new int[]{AbstractProtocol.PROTOCOL_121_124.getProtocolStart(), AbstractProtocol.PROTOCOL_121_130.getProtocolStart()}) {
             Server server = mock(Server.class);
             Level level = mock(Level.class);
@@ -245,18 +245,17 @@ class SynapseChunkPublisherAndViewDistanceTest {
             cn.nukkit.network.protocol.LevelChunkPacket12060 cachedPacket = new cn.nukkit.network.protocol.LevelChunkPacket12060();
             cachedPacket.data = new byte[]{9, 8, 7};
 
-            // Cached 6-arg path
+            // 844/860/898 共用 V1_21_111_NETEASE 静态调色盘，中心区块按原设计允许绕过 BlobCache 直发。
             player.sendChunk(0, 2, 3, 4, cachedData, cachedPacket);
             LevelChunkPacket sentCached = sent.stream()
                     .filter(p -> p instanceof LevelChunkPacket)
                     .map(p -> (LevelChunkPacket) p)
                     .findFirst()
                     .orElseThrow();
-            assertTrue(sentCached.cacheEnabled,
-                    "NetEase protocol " + proto + " must keep blob cache enabled even on center chunk (cached path)");
-            assertArrayEquals(new byte[]{3}, sentCached.data);
+            assertFalse(sentCached.cacheEnabled,
+                    "NetEase protocol " + proto + " sharing V1_21_111_NETEASE should allow center chunk without blob cache (cached path)");
+            assertArrayEquals(new byte[]{9, 8, 7}, sentCached.data);
 
-            // Uncached 7-arg path
             sent.clear();
             player.sendChunk(0, 2, 3, 4, cachedData, new byte[]{9, 8, 7}, new byte[0]);
             LevelChunkPacket sentUncached = sent.stream()
@@ -264,9 +263,9 @@ class SynapseChunkPublisherAndViewDistanceTest {
                     .map(p -> (LevelChunkPacket) p)
                     .findFirst()
                     .orElseThrow();
-            assertTrue(sentUncached.cacheEnabled,
-                    "NetEase protocol " + proto + " must keep blob cache enabled even on center chunk (uncached path)");
-            assertArrayEquals(new byte[]{3}, sentUncached.data);
+            assertFalse(sentUncached.cacheEnabled,
+                    "NetEase protocol " + proto + " sharing V1_21_111_NETEASE should allow center chunk without blob cache (uncached path)");
+            assertArrayEquals(new byte[]{9, 8, 7}, sentUncached.data);
         }
     }
 
