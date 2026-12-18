@@ -1,5 +1,5 @@
 [versions]
-nukkit = "e3a2e1733959a5160ade1af1eb48af89ede3c983"
+nukkit = "915fb4a6fcf1dcd44df8c338b5ce53d16139708e"
 
 [plugins]
 shadow = { id = "com.gradleup.shadow", version = "9.6.1" }
