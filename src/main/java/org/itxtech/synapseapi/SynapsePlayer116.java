@@ -715,16 +715,7 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 									    break packetswitch;
 									}
 
-									if (!this.isUsingItem()) {
-										this.setUsingItem(item.canRelease() || explicitShieldUse);
-										break packetswitch;
-									}
-
-									// Used item
-									//int ticksUsed = this.server.getTick() - this.startAction;
-									int ticksUsed = (int) (System.currentTimeMillis() - this.startActionTimestamp) / 50;
-
-									this.completeItemUse(item, ticksUsed, explicitShieldUse);
+									this.startOrCompleteItemUse(item, explicitShieldUse);
 								}
 
 								break packetswitch;
@@ -1085,8 +1076,11 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 					return;
 				}
 
-				this.onClientTickUpdated(playerAuthInputPacket.getTick());
+				long inputTick = playerAuthInputPacket.getTick();
+				this.onClientTickUpdated(inputTick);
 				if (!this.canContinueInputState()) return;
+				boolean startUsingItem = playerAuthInputPacket.hasFlag(PlayerAuthInputFlags.START_USING_ITEM);
+				this.observeClientFoodInput(inputTick, startUsingItem);
 
 				if (this.getLoginChainData().getCurrentInputMode() != playerAuthInputPacket.getInputMode()) {
 					int from = this.getLoginChainData().getCurrentInputMode();
@@ -1802,16 +1796,7 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 									    break;
 									}
 
-									if (!this.isUsingItem()) {
-										this.setUsingItem(item.canRelease());
-										break;
-									}
-
-									// Used item
-									//int ticksUsed = this.server.getTick() - this.startAction;
-									int ticksUsed = (int) (System.currentTimeMillis() - this.startActionTimestamp) / 50;
-
-									this.completeItemUse(item, ticksUsed, false);
+									this.startOrCompleteItemUse(item, false);
 								}
 
 								break;
@@ -1823,6 +1808,12 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 					}
 				}
 
+				// START 与对空事务同包时，事务可以先开启新来源，同一 tick 只记一次。
+				if (startUsingItem && useItemData != null
+						&& useItemData.actionType == InventoryTransactionPacket116.USE_ITEM_ACTION_CLICK_AIR
+						&& this.canContinueInputState()) {
+					this.observeClientFoodInput(inputTick, true);
+				}
 				if (embeddedItemStackResponse != null) {
 					ItemStackResponsePacket116 responsePacket = new ItemStackResponsePacket116();
 					responsePacket.responses = new ItemStackResponse[]{completeItemStackRequest(embeddedItemStackResponse)};
@@ -2318,6 +2309,12 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 				clientTickDiff = tickDiff;
 			}
 		}
+	}
+
+	@Override
+	protected boolean supportsClientFoodClock() {
+		return !this.isJavaClient() && this.isServerAuthoritativeMovementEnabled()
+				&& this.getProtocol() >= AbstractProtocol.PROTOCOL_121_40.getProtocolStart();
 	}
 
 	@Override
@@ -2921,16 +2918,7 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 					    return;
 					}
 
-					if (!this.isUsingItem()) {
-						this.setUsingItem(item.canRelease() || explicitShieldUse);
-						return;
-					}
-
-					// Used item
-					//int ticksUsed = this.server.getTick() - this.startAction;
-					int ticksUsed = (int) (System.currentTimeMillis() - this.startActionTimestamp) / 50;
-
-					this.completeItemUse(item, ticksUsed, explicitShieldUse);
+					this.startOrCompleteItemUse(item, explicitShieldUse);
 				}
 
 				return;

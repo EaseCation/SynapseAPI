@@ -32,6 +32,7 @@ import cn.nukkit.plugin.PluginManager;
 import cn.nukkit.utils.LoginChainData;
 import cn.nukkit.utils.MainLogger;
 import cn.nukkit.potion.Effect;
+import org.itxtech.synapseapi.multiprotocol.AbstractProtocol;
 import org.itxtech.synapseapi.multiprotocol.protocol116.protocol.InventoryTransactionPacket116;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -61,7 +62,16 @@ class IndependentAirUseAdmissionTest {
         for (String variant : List.of("mature", "early", "start", "packet-cancel", "interact-cancel", "consume-cancel", "swimming", "flying", "craft", "enchant", "repair")) check(variant, false);
     }
 
+    @Test void nativeFoodCannotCompleteFromWallTimeAlone() {
+        check("mature", true, true);
+        check("mature", false, true);
+    }
+
     private void check(String variant, boolean enabled) {
+        check(variant, enabled, false);
+    }
+
+    private void check(String variant, boolean enabled, boolean clientFoodClock) {
         EmbeddedUseLifecycleAdmissionTest.ProbePlayer player = mock(EmbeddedUseLifecycleAdmissionTest.ProbePlayer.class, CALLS_REAL_METHODS);
         Server server = mock(Server.class);
         Level level = mock(Level.class);
@@ -81,7 +91,9 @@ class IndependentAirUseAdmissionTest {
             player.configure(server, level, inventory, offhand, variant.equals("early") ? 10 : 1700);
             doReturn(new EntityMetadata()).when(player).getDataProperties();
             doReturn(mock(AdventureSettings.class)).when(player).getAdventureSettings();
-            doReturn(975).when(player).getProtocol();
+            int protocol = clientFoodClock ? AbstractProtocol.PROTOCOL_121_40.getProtocolStart()
+                    : AbstractProtocol.PROTOCOL_121_30.getProtocolStart();
+            doReturn(protocol).when(player).getProtocol();
             doReturn(true).when(player).isInitialized();
             doReturn(enabled).when(player).isMainThreadInputEnabled();
             doReturn(true).when(player).isOnline();
@@ -175,8 +187,9 @@ class IndependentAirUseAdmissionTest {
                 assertEquals(count + 1, dispatcher.drain(true, 40, Long.MAX_VALUE), variant);
                 assertEquals("follower", order.getLast());
             } else for (int i = 0; i < count; i++) player.handleDataPacket(packet);
-            boolean consumed = List.of("mature", "gliding", "swimming", "crawling", "flying", "riding", "sleep", "teleport", "craft", "enchant", "repair").contains(variant);
-            assertEquals(consumed ? 7 : 8, inventory.getItem(0).getCount());
+            boolean consumed = !clientFoodClock && List.of("mature", "gliding", "swimming", "crawling", "flying", "riding",
+                    "sleep", "teleport", "craft", "enchant", "repair").contains(variant);
+            assertEquals(consumed ? 7 : 8, inventory.getItem(0).getCount(), variant);
             verify(food, times(consumed ? 1 : 0)).addFoodLevel(any(Food.class));
             verify(processor, times(enabled && !variant.equals("retired") ? count : 0)).validateReceivedPacket(any(), any(), anyBoolean());
             verify(plugins, times(enabled && variant.equals("retired") ? 0 : count)).callEvent(any(DataPacketReceiveEvent.class));

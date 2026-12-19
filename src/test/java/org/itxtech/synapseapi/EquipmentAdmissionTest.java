@@ -77,7 +77,7 @@ class EquipmentAdmissionTest {
                     f.deliver(p);
                     f.deliver(p);
                     assertEquals(1, f.slots.getHeldItemIndex());
-                    verify(f.plugins, times(enabled ? 1 : 2)).callEvent(any(PlayerItemHeldEvent.class));
+                    verify(f.plugins, times(enabled || !hotbar ? 1 : 2)).callEvent(any(PlayerItemHeldEvent.class));
                     verify(f.player, times(enabled ? 1 : 0)).setUsingItem(false);
                     verifyNoInteractions(f.processor);
                     verify(f.player, never()).onUpdate(anyInt());
