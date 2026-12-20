@@ -28,6 +28,7 @@ import cn.nukkit.item.ItemMap;
 import cn.nukkit.level.*;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.Mth;
 import cn.nukkit.math.NukkitMath;
 import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
@@ -1301,8 +1302,8 @@ public class SynapsePlayer extends Player {
     protected boolean checkTeleportPosition() {
         if (this.teleportPosition != null) {
 
-            int chunkX = (int) this.teleportPosition.x >> 4;
-            int chunkZ = (int) this.teleportPosition.z >> 4;
+            int chunkX = Mth.floor(this.teleportPosition.x) >> 4;
+            int chunkZ = Mth.floor(this.teleportPosition.z) >> 4;
 
             long centerChunkIndex = Level.chunkHash(chunkX, chunkZ);
             if (!this.usedChunks.get(centerChunkIndex)) {
@@ -1314,9 +1315,15 @@ public class SynapsePlayer extends Player {
                 this.teleportChunkLoaded = false;
             }
 
-            for (int X = -1; X <= 1; ++X) {
-                for (int Z = -1; Z <= 1; ++Z) {
-                    long index = Level.chunkHash(chunkX + X, chunkZ + Z);
+            for (int dx = -1; dx <= 1; ++dx) {
+                for (int dz = -1; dz <= 1; ++dz) {
+                    int targetChunkX = chunkX + dx;
+                    int targetChunkZ = chunkZ + dz;
+                    // 与 Player.orderChunks() 过滤条件保持一致：中心块必检，周边块仅等待获准发送的区块。
+                    if ((dx != 0 || dz != 0) && !this.shouldSendChunk(targetChunkX, targetChunkZ)) {
+                        continue;
+                    }
+                    long index = Level.chunkHash(targetChunkX, targetChunkZ);
                     if (!this.usedChunks.get(index)) {
                         return false;
                     }
