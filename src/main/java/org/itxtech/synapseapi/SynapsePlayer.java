@@ -770,7 +770,9 @@ public class SynapsePlayer extends Player {
         this.server.onPlayerLogin(this);
         ListTag<DoubleTag> posList = nbt.getList("Pos", DoubleTag.class);
 
-        super.init(this.level.getChunk((int) posList.get(0).data >> 4, (int) posList.get(2).data >> 4, true), nbt);
+        int chunkX = Mth.floor(posList.get(0).data) >> 4;
+        int chunkZ = Mth.floor(posList.get(2).data) >> 4;
+        super.init(this.level.getChunk(chunkX, chunkZ, true), nbt);
 
         if (!this.namedTag.contains("foodLevel")) {
             this.namedTag.putInt("foodLevel", 20);
