@@ -130,10 +130,38 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 	private final AttackAttempts inputAttackAttempts;
 
 	private boolean emotedCurrentTick;
+	private boolean pendingUnsneak;
 
 	public SynapsePlayer116(SourceInterface interfaz, SynapseEntry synapseEntry, Long clientID, InetSocketAddress socketAddress) {
 		super(interfaz, synapseEntry, clientID, socketAddress);
 		this.inputAttackAttempts = this.isMainThreadInputEnabled() ? new AttackAttempts(2) : null;
+	}
+
+	@Override
+	public boolean setSneaking(boolean value) {
+		this.pendingUnsneak = false;
+		return super.setSneaking(value);
+	}
+
+	private void finishUnsneaking() {
+		if (!this.pendingUnsneak || this.teleportPosition != null) {
+			return;
+		}
+		double radius = this.getWidth() * this.scale / 2d;
+		double standingHeight = 1.8f * this.scale; // EntityHuman standing height
+		if (this.level.hasCollision(new SimpleAxisAlignedBB(this.x - radius, this.y, this.z - radius,
+				this.x + radius, this.y + standingHeight, this.z + radius))) {
+			return;
+		}
+		this.setSneaking(false);
+	}
+
+	@Override
+	protected void processMovement(int tickDiff) {
+		super.processMovement(tickDiff);
+		if (this.isAlive() && !this.closed) {
+			this.finishUnsneaking();
+		}
 	}
 
 	/** 到达原攻击计数点后才消费额度，所有输入阶段共用真实 tick 窗口。 */
@@ -1120,7 +1148,11 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 					}
 					if (!this.canContinueInputState()) return;
 				}
-				if (playerAuthInputPacket.hasFlag(PlayerAuthInputFlags.START_SNEAKING) && !this.isSneaking()) {
+				boolean startSneaking = playerAuthInputPacket.hasFlag(PlayerAuthInputFlags.START_SNEAKING);
+				if (startSneaking) {
+					this.pendingUnsneak = false;
+				}
+				if (startSneaking && !this.isSneaking()) {
 					PlayerToggleSneakEvent playerToggleSneakEvent = new PlayerToggleSneakEvent(this, true);
 					this.server.getPluginManager().callEvent(playerToggleSneakEvent);
 					if (!this.canContinueInputState()) return;
@@ -1131,14 +1163,20 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 					}
 					if (!this.canContinueInputState()) return;
 				}
-				if (playerAuthInputPacket.hasFlag(PlayerAuthInputFlags.STOP_SNEAKING) && this.isSneaking()) {
+				if (playerAuthInputPacket.hasFlag(PlayerAuthInputFlags.STOP_SNEAKING)
+						&& this.isSneaking() && !this.pendingUnsneak) {
 					PlayerToggleSneakEvent playerToggleSneakEvent = new PlayerToggleSneakEvent(this, false);
 					this.server.getPluginManager().callEvent(playerToggleSneakEvent);
 					if (!this.canContinueInputState()) return;
 					if (playerToggleSneakEvent.isCancelled()) {
 						this.sendData(this);
 					} else {
-						this.setSneaking(false);
+						if (this.isJavaClient() || this.isSpectator() || this.riding != null) {
+							this.setSneaking(false);
+						} else {
+							this.pendingUnsneak = true;
+							this.finishUnsneaking();
+						}
 					}
 					if (!this.canContinueInputState()) return;
 				}
@@ -1366,9 +1404,10 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 					}
 				}
 
-				if (this.isMainThreadInputEnabled() && this.riding == null
-						&& !this.commitReceivedMovement()) {
-					return;
+				if (this.isMainThreadInputEnabled() && this.riding == null) {
+					if (!this.commitReceivedMovement()) return;
+					this.finishUnsneaking();
+					if (!this.canContinueInputState()) return;
 				}
 				// 夹带的库存请求为本帧方块动作的结果登记预测（如挖方块的工具耐久），须先于方块动作处理；
 				// 响应在帧末按最终物品构建。中途因输入状态失效返回时玩家已在退出或转服，残留预测由后续同步处理。
