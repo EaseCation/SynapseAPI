@@ -10,6 +10,7 @@ import cn.nukkit.inventory.ArmorInventory;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.ItemElytra;
 import cn.nukkit.item.ItemID;
+import cn.nukkit.level.Level;
 import cn.nukkit.network.input.InboundContext;
 import cn.nukkit.network.input.PlayerInputProcessor;
 import cn.nukkit.network.input.ServerInputDispatcher;
@@ -178,6 +179,6 @@ class AuthInputPoseAdmissionTest {
 
     static class ProbePlayer extends SynapsePlayer116 {
         ProbePlayer() { super(null, null, 1L, new InetSocketAddress("127.0.0.1", 19132)); }
-        void configure(Server server) { this.server = server; this.isSynapseLogin = true; this.spawned = true; }
+        void configure(Server server) { this.server = server; this.level = mock(Level.class); this.isSynapseLogin = true; this.spawned = true; }
     }
 }

@@ -1200,26 +1200,12 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 					}
 					if (!this.canContinueInputState()) return;
 				}
-				if (playerAuthInputPacket.hasFlag(PlayerAuthInputFlags.START_CRAWLING) && !this.isCrawling()) {
-					PlayerToggleCrawlEvent playerToggleCrawlEvent = new PlayerToggleCrawlEvent(this, true);
-					this.server.getPluginManager().callEvent(playerToggleCrawlEvent);
-					if (!this.canContinueInputState()) return;
-					if (playerToggleCrawlEvent.isCancelled()) {
-						this.sendData(this);
-					} else {
-						this.setCrawling(true);
-					}
+				if (playerAuthInputPacket.hasFlag(PlayerAuthInputFlags.START_CRAWLING)) {
+					this.handleCrawlToggle(true);
 					if (!this.canContinueInputState()) return;
 				}
-				if (playerAuthInputPacket.hasFlag(PlayerAuthInputFlags.STOP_CRAWLING) && this.isCrawling()) {
-					PlayerToggleCrawlEvent playerToggleCrawlEvent = new PlayerToggleCrawlEvent(this, false);
-					this.server.getPluginManager().callEvent(playerToggleCrawlEvent);
-					if (!this.canContinueInputState()) return;
-					if (playerToggleCrawlEvent.isCancelled()) {
-						this.sendData(this);
-					} else {
-						this.setCrawling(false);
-					}
+				if (playerAuthInputPacket.hasFlag(PlayerAuthInputFlags.STOP_CRAWLING)) {
+					this.handleCrawlToggle(false);
 					if (!this.canContinueInputState()) return;
 				}
 				if (playerAuthInputPacket.hasFlag(PlayerAuthInputFlags.START_FLYING) && !getAdventureSettings().get(Type.FLYING)) {
