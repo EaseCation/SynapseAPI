@@ -1,7 +1,6 @@
 package org.itxtech.synapseapi.multiprotocol.protocol16.protocol;
 
 import cn.nukkit.network.protocol.DataPacket;
-import cn.nukkit.utils.Binary;
 import lombok.ToString;
 
 @ToString
@@ -20,10 +19,14 @@ public class CompatibilityPacket16 extends Packet16 {
         origin.setHelper(this.helper);
         origin.neteaseMode = this.neteaseMode;
         origin.tryEncode();
-        byte[] pid = Binary.subBytes(origin.getBuffer(), 0, 1);
-        this.put(pid);
-        byte[] data = Binary.subBytes(origin.getBuffer(), 3, origin.getBuffer().length);
-        this.put(data);
+        byte[] originBuf = origin.getBufferUnsafe();
+        int originLen = origin.getCount();
+        if (originLen > 0) {
+            this.putByte(originBuf[0]);
+        }
+        if (originLen > 3) {
+            this.put(originBuf, 3, originLen - 3);
+        }
     }
 
     @Override

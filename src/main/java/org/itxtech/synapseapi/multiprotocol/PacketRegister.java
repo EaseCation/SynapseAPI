@@ -153,6 +153,11 @@ public class PacketRegister {
 
     private static final Map<AbstractProtocol, boolean[]> neteaseSpecial = new EnumMap<>(AbstractProtocol.class);
 
+    private static volatile boolean initialized = false;
+    private static Class<? extends DataPacket>[][] resolvedPacketPool;
+    private static Map<Class<? extends DataPacket>, Class<? extends IterationProtocolPacket>>[] resolvedReplacements;
+    private static boolean[][] resolvedNeteaseSpecial;
+
     public static void init() {
         log.debug("Loading packet registry...");
 
@@ -532,6 +537,8 @@ public class PacketRegister {
         registerPacket(AbstractProtocol.PROTOCOL_126_30, ProtocolInfo.PARTY_DESTINATION_COOKIE_RESPONSE_PACKET, PartyDestinationCookieResponsePacket12630.class);
 
         checkNeteaseSpecialExtend();
+        rebuildResolvedTables();
+        initialized = true;
     }
 
     static void registerPacket(AbstractProtocol protocol, int id, Class<? extends IterationProtocolPacket> clazz) {
@@ -565,7 +572,7 @@ public class PacketRegister {
                     return;
                 }
 
-                if(method != null) {
+                if (method != null) {
                     method.setAccessible(true);
                     Class c = (Class<? extends DataPacket>) method.invoke(null);
                     if (c != null) {
@@ -577,6 +584,63 @@ public class PacketRegister {
                 MainLogger.getLogger().logException(e);
             }
         }
+        if (initialized) {
+            checkNeteaseSpecialExtend();
+            rebuildResolvedTables();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static synchronized void rebuildResolvedTables() {
+        AbstractProtocol[] protocols = AbstractProtocol.values();
+        Class<? extends DataPacket>[][] newPacketPool = new Class[protocols.length][ProtocolInfo.COUNT];
+        Map<Class<? extends DataPacket>, Class<? extends IterationProtocolPacket>>[] newReplacements = new Map[protocols.length];
+        boolean[][] newNeteaseSpecial = new boolean[protocols.length][ProtocolInfo.COUNT];
+
+        for (AbstractProtocol ptl : protocols) {
+            int ord = ptl.ordinal();
+
+            // 按 previous() 链表预展平入站包表，保留 PROTOCOL_12 断点（不落入 PROTOCOL_11）
+            for (int id = 0; id < ProtocolInfo.COUNT; id++) {
+                AbstractProtocol cur = ptl;
+                while (cur != null) {
+                    Class<? extends DataPacket>[] pool = packetPool.get(cur);
+                    if (pool != null && pool[id] != null) {
+                        newPacketPool[ord][id] = pool[id];
+                        break;
+                    }
+                    if (cur == AbstractProtocol.PROTOCOL_12) {
+                        break;
+                    }
+                    cur = cur.previous();
+                }
+            }
+
+            // 按 previous() 链表预展平出站替换表，最近协议优先
+            if (ord >= AbstractProtocol.PROTOCOL_12.ordinal()) {
+                Map<Class<? extends DataPacket>, Class<? extends IterationProtocolPacket>> map = new IdentityHashMap<>();
+                AbstractProtocol cur = ptl;
+                while (cur != null) {
+                    Map<Class<? extends DataPacket>, Class<? extends IterationProtocolPacket>> layer = replacements.get(cur);
+                    if (layer != null) {
+                        for (Map.Entry<Class<? extends DataPacket>, Class<? extends IterationProtocolPacket>> entry : layer.entrySet()) {
+                            map.putIfAbsent(entry.getKey(), entry.getValue());
+                        }
+                    }
+                    cur = cur.previous();
+                }
+                newReplacements[ord] = map.isEmpty() ? Collections.emptyMap() : map;
+            }
+
+            boolean[] special = neteaseSpecial.get(ptl);
+            if (special != null) {
+                System.arraycopy(special, 0, newNeteaseSpecial[ord], 0, ProtocolInfo.COUNT);
+            }
+        }
+
+        resolvedPacketPool = newPacketPool;
+        resolvedReplacements = newReplacements;
+        resolvedNeteaseSpecial = newNeteaseSpecial;
     }
 
     private static void checkNeteaseSpecialExtend() {
@@ -595,19 +659,12 @@ public class PacketRegister {
 
     public static DataPacket getPacket(int id, int protocol) {
         AbstractProtocol ptl = AbstractProtocol.fromRealProtocol(protocol);
-        if (ptl != null) {
+        if (ptl != null && id >= 0 && id < ProtocolInfo.COUNT) {
             try {
-                Class<? extends DataPacket>[] classes = packetPool.get(ptl);
-                Class<? extends DataPacket> clazz = classes != null ? classes[id] : null;
+                Class<? extends DataPacket>[][] table = resolvedPacketPool;
+                Class<? extends DataPacket> clazz = table != null ? table[ptl.ordinal()][id] : null;
                 if (clazz != null) {
                     return clazz.newInstance();
-                } else if (ptl == AbstractProtocol.PROTOCOL_12) {
-                    return Server.getInstance().getNetwork().getPacket(id);
-                } else {
-                    AbstractProtocol previous = ptl.previous();
-                    if (previous != null)
-                        return getPacket(id, previous.getProtocolStart());
-                    else return Server.getInstance().getNetwork().getPacket(id);
                 }
             } catch (Exception e) {
                 MainLogger.getLogger().logException(e);
@@ -671,21 +728,19 @@ public class PacketRegister {
 
         //如果是nk原始数据包
         if (AbstractProtocol.isPacketOriginal(packet)) {
-            //如果目标协议高于原始，则从目标协议层层逐层往下搜索
+            //如果目标协议高于原始，则从预展平替换表执行 O(1) 查表
             if (endpointProtocol.ordinal() >= AbstractProtocol.PROTOCOL_12.ordinal()) {
-                AbstractProtocol index = endpointProtocol;
-                do {
-                    Class<? extends IterationProtocolPacket> clazz = replacements.getOrDefault(index, Collections.emptyMap()).get(packet.getClass());
-                    if(clazz != null) {
-                        try {
-                            IterationProtocolPacket replaced = clazz.newInstance();
-                            return check16ProtocolCompatible(replaced.fromDefault(packet, endpointProtocol, netease), endpointProtocol, netease);
-                        } catch (InstantiationException | IllegalAccessException e) {
-                            MainLogger.getLogger().logException(e);
-                        }
+                Map<Class<? extends DataPacket>, Class<? extends IterationProtocolPacket>>[] tables = resolvedReplacements;
+                Map<Class<? extends DataPacket>, Class<? extends IterationProtocolPacket>> table = tables != null ? tables[endpointProtocol.ordinal()] : null;
+                Class<? extends IterationProtocolPacket> clazz = table != null ? table.get(packet.getClass()) : null;
+                if (clazz != null) {
+                    try {
+                        IterationProtocolPacket replaced = clazz.newInstance();
+                        return check16ProtocolCompatible(replaced.fromDefault(packet, endpointProtocol, netease), endpointProtocol, netease);
+                    } catch (InstantiationException | IllegalAccessException e) {
+                        MainLogger.getLogger().logException(e);
                     }
-                    //如果未找到匹配，开始下一个循环，向下搜索协议
-                } while ((index = index.previous()) != null);
+                }
                 return check16ProtocolCompatible(packet, endpointProtocol, netease);
             }
         } else if (endpointProtocol.getPacketClass() != packet.getClass()) {
@@ -723,11 +778,11 @@ public class PacketRegister {
     }
 
     public static boolean isNetEaseSpecial(AbstractProtocol protocol, int pid) {
-        boolean[] special = neteaseSpecial.get(protocol);
-        if (special != null) {
-            return special[pid];
+        if (protocol == null || pid < 0 || pid >= ProtocolInfo.COUNT) {
+            return false;
         }
-        return false;
+        boolean[][] table = resolvedNeteaseSpecial;
+        return table != null && table[protocol.ordinal()][pid];
     }
 
 }

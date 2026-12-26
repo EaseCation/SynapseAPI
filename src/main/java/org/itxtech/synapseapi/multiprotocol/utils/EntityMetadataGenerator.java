@@ -11,7 +11,7 @@ public class EntityMetadataGenerator {
 
 	public static EntityMetadata generate14From(EntityMetadata v12Metadata) {
         EntityMetadata entityMetadata = new EntityMetadata();
-        for (@SuppressWarnings("rawtypes") EntityData entityData : v12Metadata.getMap().values()) {
+        for (@SuppressWarnings("rawtypes") EntityData entityData : v12Metadata.getMapUnsafe().values()) {
 			if (entityData == null) {
 				continue;
 			}
@@ -77,7 +77,7 @@ public class EntityMetadataGenerator {
 	public static EntityMetadata generateFrom(EntityMetadata v12Metadata, AbstractProtocol protocol, boolean netease) {
 		EntityMetadata entityMetadata = new EntityMetadata();
 		boolean flagsTranslated = false;
-		for (@SuppressWarnings("rawtypes") EntityData entityData : v12Metadata.getMap().values()) {
+		for (@SuppressWarnings("rawtypes") EntityData entityData : v12Metadata.getMapUnsafe().values()) {
 			if (entityData == null) {
 				continue;
 			}
