@@ -48,6 +48,14 @@ dependencies {
 
     // 测试依赖
     testImplementation(libs.nukkit)
+    testImplementation(libs.jupiter.engine)
+    testImplementation(libs.mockito.core)
+    testCompileOnly(libs.javax.annotations)
+    testRuntimeOnly(libs.junit.launcher)
+}
+
+tasks.test {
+    useJUnitPlatform()
 }
 
 tasks.processResources {
