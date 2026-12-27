@@ -68,6 +68,7 @@ import org.itxtech.synapseapi.multiprotocol.common.drawer.Shape;
 import org.itxtech.synapseapi.multiprotocol.common.level.DimensionDefinition;
 import org.itxtech.synapseapi.multiprotocol.protocol113.protocol.IPlayerAuthInputPacket;
 import org.itxtech.synapseapi.multiprotocol.protocol116100.protocol.TextPacket116100;
+import org.itxtech.synapseapi.multiprotocol.protocol116100ne.protocol.MovePlayerPacket116100NE;
 import org.itxtech.synapseapi.multiprotocol.protocol116100ne.protocol.TextPacket116100NE;
 import org.itxtech.synapseapi.multiprotocol.protocol11710.protocol.NpcDialoguePacket11710;
 import org.itxtech.synapseapi.multiprotocol.protocol119.protocol.PlayerActionPacket119;
@@ -103,6 +104,8 @@ import java.net.InetSocketAddress;
 import java.util.*;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -166,10 +169,9 @@ public class SynapsePlayer extends Player {
 
     long lastAuthInputPacketTick = -1;
     private boolean observerRawBroadcastEnabled;
-    private final ObserverMovementPublication observerMovement = new ObserverMovementPublication();
-    float lastAuthInputY;
-    float lastAuthInputYaw;
-    float lastAuthInputPitch;
+    private final AtomicReference<ObserverMovementPublication> observerMovement =
+            new AtomicReference<>(new ObserverMovementPublication());
+    private boolean legacyMovementPublished;
     private boolean handlingInputPacket;
     private long inputMovementEpoch;
 
@@ -629,7 +631,9 @@ public class SynapsePlayer extends Player {
     /** 网络创建的玩家保留原 TCP 对象；内部无网络夹具沿用已有绑定入口。 */
     final void bindInputSession(@Nullable ServerInputDispatcher.Session session, @Nullable Channel channel) {
         this.inputSession = session;
-        this.observerRawBroadcastEnabled = session != null && this.synapseEntry != null && this.synapseEntry.isObserverRawBroadcastEnabled();
+        this.observerRawBroadcastEnabled = this.synapseEntry != null
+                && (session != null || !this.synapseEntry.isMainThreadInputEnabled())
+                && this.synapseEntry.isObserverRawBroadcastEnabled();
         this.inputChannel = session == null ? null : channel;
     }
 
@@ -2072,13 +2076,33 @@ public class SynapsePlayer extends Player {
 
     @Override
     protected void processMovement(int tickDiff) {
-        if (!this.isSynapseLogin || !this.synapseEntry.isMainThreadInputEnabled()) {
-            super.processMovement(tickDiff);
+        if (!this.isMainThreadInputEnabled()) {
+            if (this.isObserverRawBroadcastEnabled() && this.observerMovement.get() == null
+                    && this.newPosition != null && !this.firstMove) {
+                this.commitLegacyObserverMovement(tickDiff);
+            } else {
+                super.processMovement(tickDiff);
+            }
             return;
         }
         this.completeInputMovement(tickDiff);
         this.finishInputMovementTick();
         if (this.isObserverRawBroadcastEnabled()) this.reconcileObserverMovement();
+    }
+
+    // 旧接入的部分子类在全局快广开启时跳过 addMovement，只补发实际提交且尚未发布的位置。
+    private void commitLegacyObserverMovement(int tickDiff) {
+        long epoch = this.getMovementEpoch();
+        double x = this.lastX, y = this.lastY, z = this.lastZ;
+        double yaw = this.lastYaw, pitch = this.lastPitch;
+        this.legacyMovementPublished = false;
+        MovementCommitResult result = this.commitPendingMovement(tickDiff, false);
+        if (result == MovementCommitResult.APPLIED && !this.legacyMovementPublished
+                && this.getMovementEpoch() == epoch && this.isOnline() && this.teleportPosition == null
+                && this.isObserverRawBroadcastEnabled() && this.observerMovement.get() == null
+                && (x != this.lastX || y != this.lastY || z != this.lastZ || yaw != this.lastYaw || pitch != this.lastPitch)) {
+            super.addMovement(this.lastX, this.lastY, this.lastZ, this.lastYaw, this.lastPitch, this.lastYaw);
+        }
     }
 
     /** 依赖位置的内嵌动作只读取本帧已完成提交的状态。 */
@@ -2118,11 +2142,60 @@ public class SynapsePlayer extends Player {
         return this.observerRawBroadcastEnabled;
     }
 
-    final void broadcastObserverInput(IPlayerAuthInputPacket input, long epoch) {
-        if (!this.isObserverRawBroadcastEnabled() || !this.isServerAuthoritativeMovementEnabled()) return;
-        observerMovement.publish(input.getTick(), epoch, input.getX(), input.getY(), input.getZ(),
-                input.getYaw(), input.getPitch(), () -> this.isOnline() && this.isAlive()
-                        && this.isAcceptingInputPackets() && this.getMovementEpoch() == epoch
+    /**
+     * 暂停或恢复本玩家向观察者的原始移动快广。恢复时仍受服务器广播配置限制。
+     * 每次恢复使用新的发布记录，暂停前排队的快广始终失效。
+     */
+    public final void setRawMovementBroadcastSuppressed(boolean suppressed) {
+        if (suppressed) {
+            this.observerMovement.set(null);
+        } else if (this.observerMovement.get() == null) {
+            this.observerMovement.compareAndSet(null, new ObserverMovementPublication());
+        }
+    }
+
+    @Nullable
+    final RawMovementBroadcast captureRawMovementBroadcast(long epoch) {
+        ObserverMovementPublication publication = this.observerMovement.get();
+        return publication == null ? null : new RawMovementBroadcast(this, publication, epoch);
+    }
+
+    record RawMovementBroadcast(SynapsePlayer actor, ObserverMovementPublication publication, long epoch)
+            implements BooleanSupplier {
+        private static final ScopedValue<Delivery> DELIVERY = ScopedValue.newInstance();
+
+        private record Delivery(Player viewer, DataPacket packet, RawMovementBroadcast source) {
+        }
+
+        @Override
+        public boolean getAsBoolean() {
+            return actor.observerMovement.get() == publication && actor.getMovementEpoch() == epoch && actor.isOnline();
+        }
+
+        void send(Player viewer, DataPacket packet) {
+            if (!getAsBoolean()) return;
+            ScopedValue.where(DELIVERY, new Delivery(viewer, packet, this)).run(() -> viewer.dataPacket(packet));
+        }
+
+        @Nullable
+        static RawMovementBroadcast sourceOf(Player viewer, DataPacket packet) {
+            if (!DELIVERY.isBound()) return null;
+            Delivery delivery = DELIVERY.get();
+            return delivery.viewer == viewer && delivery.packet == packet ? delivery.source : null;
+        }
+
+        boolean references(DataPacket packet) {
+            return packet instanceof MovePlayerPacket move && move.eid == actor.getId()
+                    || packet instanceof MovePlayerPacket116100NE netease && netease.eid == actor.getId()
+                    || packet instanceof MoveEntityPacket entity && entity.eid == actor.getId();
+        }
+    }
+
+    final void broadcastObserverInput(IPlayerAuthInputPacket input, @Nullable RawMovementBroadcast raw) {
+        if (raw == null || !this.isObserverRawBroadcastEnabled() || !this.isServerAuthoritativeMovementEnabled()) return;
+        raw.publication.publish(input.getTick(), raw.epoch, input.getX(), input.getY(), input.getZ(),
+                input.getYaw(), input.getPitch(), () -> raw.getAsBoolean() && this.isAlive()
+                        && this.isAcceptingInputPackets()
                         && this.teleportPosition == null && this.forceMovement == null && !this.isSleeping()
                         && Float.isFinite(input.getHeadYaw())
                         && Math.abs(input.getX() - this.x) <= 6
@@ -2142,18 +2215,19 @@ public class SynapsePlayer extends Player {
             if (vehicle != null) packet.ridingEid = vehicle.getId();
             packet.setChannel(DataPacket.CHANNEL_PLAYER_MOVING);
             for (Player viewer : new ArrayList<>(this.getViewers().values())) {
-                if (this.getMovementEpoch() != epoch || !this.isAcceptingInputPackets()) break;
+                if (!raw.getAsBoolean() || !this.isAcceptingInputPackets()) break;
                 if (viewer.isOnline() && viewer.getLevel() == this.level
                         && this.getViewers().get(viewer.getLoaderId()) == viewer && viewer.canSee(this)) {
-                    viewer.dataPacket(packet);
+                    raw.send(viewer, packet);
                 }
             }
         });
     }
 
     private void reconcileObserverMovement() {
-        if (!this.isOnline() || !this.isAcceptingInputPackets()) return;
-        observerMovement.reconcile(this.lastAuthInputPacketTick, this.getMovementEpoch(),
+        ObserverMovementPublication publication = this.observerMovement.get();
+        if (publication == null || !this.isOnline() || !this.isAcceptingInputPackets()) return;
+        publication.reconcile(this.lastAuthInputPacketTick, this.getMovementEpoch(),
                 (float) this.x, (float) (this.y + this.getBaseOffset()), (float) this.z,
                 (float) this.yaw, (float) this.pitch, () -> super.addMovement(
                         this.x, this.y, this.z, this.yaw, this.pitch, this.yaw));
@@ -2161,11 +2235,18 @@ public class SynapsePlayer extends Player {
 
     @Override
     public void addMovement(double x, double y, double z, double yaw, double pitch, double headYaw) {
-        if (this.isObserverRawBroadcastEnabled() && observerMovement.hasPublication()) {
+        if (this.hasObserverPublication()) {
             this.reconcileObserverMovement();
         } else {
+            this.legacyMovementPublished = true;
             super.addMovement(x, y, z, yaw, pitch, headYaw);
         }
+    }
+
+    private boolean hasObserverPublication() {
+        if (!this.isObserverRawBroadcastEnabled()) return false;
+        ObserverMovementPublication publication = this.observerMovement.get();
+        return publication != null && publication.hasPublication();
     }
 
     public void setUniqueId(UUID uuid) {
@@ -2210,6 +2291,7 @@ public class SynapsePlayer extends Player {
             PacketSequence.discard(packet);
             return false;
         }
+        @Nullable RawMovementBroadcast raw = RawMovementBroadcast.sourceOf(this, packet);
         @Nullable MovementPacketSource source = this.captureMovementPacketSource(packet);
         @Nullable MotionPacketSource motion = this.captureMotionPacketSource(packet);
         List<MetadataFlagsSource> metadataSources = this.captureMetadataFlagsSources(packet);
@@ -2230,7 +2312,9 @@ public class SynapsePlayer extends Player {
         }
         DataPacket finalPacket = event.getFinalPacket();
         PacketSequence.discardReplaced(event.getReplacedPackets(), finalPacket);
+        if (raw != null && !containsPacket(finalPacket, raw::references)) raw = null;
         if (event.isCancelled() || this.isStaleMapImage(finalPacket)
+                || raw != null && !raw.getAsBoolean()
                 || dialogue != null && !dialogue.isCurrent(this)
                 && containsPacket(finalPacket, dialogue::references)
                 || source != null && !source.isCurrent(this)
@@ -2243,7 +2327,11 @@ public class SynapsePlayer extends Player {
             return false;
         }
         try {
-            this.interfaz.putPacket(this, finalPacket);
+            if (raw != null && this.interfaz instanceof SynLibInterface transport) {
+                transport.putPacket(this, finalPacket, raw);
+            } else {
+                this.interfaz.putPacket(this, finalPacket);
+            }
         } catch (RuntimeException exception) {
             PacketSequence.discard(finalPacket);
             throw exception;
@@ -2436,7 +2524,7 @@ public class SynapsePlayer extends Player {
             this.lastYaw = this.yaw;
             this.lastPitch = this.pitch;
 
-            if (this.isObserverRawBroadcastEnabled() && observerMovement.hasPublication()) {
+            if (this.hasObserverPublication()) {
                 this.reconcileObserverMovement();
             } else {
                 this.sendPosition(new Vector3(x, y, z), yaw, pitch, MovePlayerPacket.MODE_NORMAL, this.getViewers().values().toArray(new Player[0]));

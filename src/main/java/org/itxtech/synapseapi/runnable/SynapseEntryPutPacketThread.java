@@ -17,6 +17,7 @@ import org.itxtech.synapseapi.multiprotocol.AbstractProtocol;
 import org.itxtech.synapseapi.multiprotocol.PacketRegister;
 import org.itxtech.synapseapi.multiprotocol.protocol16.protocol.CompatibilityPacket16;
 import org.itxtech.synapseapi.event.player.SynapsePlayerBatchSendEvent;
+import org.itxtech.synapseapi.network.MovementRedirectPacket;
 import org.itxtech.synapseapi.network.OutboundPacket;
 import org.itxtech.synapseapi.network.protocol.PacketSequence;
 import org.itxtech.synapseapi.network.SynapseInterface;
@@ -28,6 +29,7 @@ import org.itxtech.synapseapi.utils.PacketLogger;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
 
 import static cn.nukkit.SharedConstants.BREAKPOINT_DEBUGGING;
@@ -61,10 +63,14 @@ public class SynapseEntryPutPacketThread extends Thread {
     }
 
     public void addMainToThread(SynapsePlayer player, DataPacket packet) {
+        addMainToThread(player, packet, null);
+    }
+
+    public void addMainToThread(SynapsePlayer player, DataPacket packet, @Nullable BooleanSupplier valid) {
         if (BREAKPOINT_DEBUGGING && player.getSynapseEntry().getSynapse().isRecordPacketStack()) {
             packet.stack = new Throwable();
         }
-        if (!enqueue(new ForwardEntry(player, packet))) {
+        if (!enqueue(new ForwardEntry(player, packet, valid))) {
             PacketSequence.discard(packet);
             packet.stack = null;
         }
@@ -137,7 +143,8 @@ public class SynapseEntryPutPacketThread extends Thread {
                         continue;
                     }
                     try {
-                        if (entry.player.isClosed() && entry.packet.pid() != ProtocolInfo.DISCONNECT_PACKET) {
+                        if (entry.valid != null && !entry.valid.getAsBoolean()
+                                || entry.player.isClosed() && entry.packet.pid() != ProtocolInfo.DISCONNECT_PACKET) {
                             PacketSequence.discard(entry.packet);
                             continue;
                         }
@@ -146,7 +153,7 @@ public class SynapseEntryPutPacketThread extends Thread {
                             queuedPlayers.remove(entry.player.getId());
                             forwardBatch(entry.player, batch, network, metrics);
                         } else if (this.isAutoCompress) {
-                            OutboundPacket packet = encodePacket(entry.player, entry.packet, false);
+                            OutboundPacket packet = encodePacket(entry.player, entry.packet, false, entry.valid);
                             if (packet == null) {
                                 if (entry.packet instanceof PacketSequence) {
                                     failedPlayerQueues.add(entry.player);
@@ -159,14 +166,13 @@ public class SynapseEntryPutPacketThread extends Thread {
                         } else if (entry.packet instanceof PacketSequence) {
                             PacketSequence.discard(entry.packet);
                         } else {
-                            OutboundPacket packet = encodePacket(entry.player, entry.packet, false);
-                            if (packet == null) {
+                            OutboundPacket packet = encodePacket(entry.player, entry.packet, false, entry.valid);
+                            if (packet == null || packet.isStale()) {
                                 continue;
                             }
-                            RedirectPacket redirect = new RedirectPacket();
+                            RedirectPacket redirect = MovementRedirectPacket.single(packet);
                             redirect.compressionAlgorithm = entry.player.getServer().getCompressor().getAlgorithm();
                             redirect.sessionId = entry.player.getSessionId();
-                            redirect.mcpeBuffer = packet.buffers().getFirst();
                             this.synapseInterface.putPacket(redirect);
                             network.addUploadStatistic(redirect.mcpeBuffer.length);
                             if (metrics != null) {
@@ -276,6 +282,7 @@ public class SynapseEntryPutPacketThread extends Thread {
 
     private void flushPlayerOutboundQueue(SynapsePlayer player, Network network, @Nullable SynapseMetrics metrics) {
         List<OutboundPacket> outboundQueue = player.outboundQueue;
+        discardStalePackets(outboundQueue);
         if (outboundQueue.isEmpty()) {
             return;
         }
@@ -290,7 +297,7 @@ public class SynapseEntryPutPacketThread extends Thread {
             try {
                 event.call();
                 for (DataPacket additional : event.getAdditionalPackets()) {
-                    OutboundPacket packet = encodePacket(player, additional, true);
+                    OutboundPacket packet = encodePacket(player, additional, true, null);
                     if (packet != null) {
                         outboundQueue.add(packet);
                         PacketSequence.appended(additional);
@@ -304,25 +311,29 @@ public class SynapseEntryPutPacketThread extends Thread {
                 log.error("Batch send event failed for player: {}", player.getName(), exception);
             }
         }
-        if (outboundQueue.isEmpty()) {
-            return;
-        }
+        // 批尾回调也可能在本次发送中暂停快广。
+        discardStalePackets(outboundQueue);
+        if (outboundQueue.isEmpty()) return;
 
         Compressor compressor = Compressor.byProtocol(player.getProtocol());
-        byte[] buffer;
+        int size;
         try {
+            RedirectPacket batch;
             try {
-                buffer = batchPackets(outboundQueue, compressor);
+                batch = MovementRedirectPacket.batch(outboundQueue, compressor, Server.getInstance().networkCompressionLevel);
             } catch (IOException exception) {
                 discardSequences(outboundQueue);
                 log.warn("Failed to batch player packets, falling back to ordinary packets: {}", player.getName(), exception);
                 Iterator<OutboundPacket> iterator = outboundQueue.iterator();
                 while (iterator.hasNext()) {
                     OutboundPacket original = iterator.next();
+                    if (original.isStale()) {
+                        iterator.remove();
+                        continue;
+                    }
                     byte[] packetBuffer = original.buffers().getFirst();
-                    RedirectPacket packet = new RedirectPacket();
+                    RedirectPacket packet = MovementRedirectPacket.single(original);
                     packet.compressionAlgorithm = compressor.getAlgorithm();
-                    packet.mcpeBuffer = packetBuffer;
                     packet.sessionId = player.getSessionId();
                     this.synapseInterface.putPacket(packet);
                     iterator.remove();
@@ -333,19 +344,18 @@ public class SynapseEntryPutPacketThread extends Thread {
                 }
                 return;
             }
-            RedirectPacket packet = new RedirectPacket();
-            packet.compressionAlgorithm = compressor.getAlgorithm();
-            packet.mcpeBuffer = buffer;
-            packet.sessionId = player.getSessionId();
-            this.synapseInterface.putPacket(packet);
+            size = batch.mcpeBuffer.length;
+            batch.compressionAlgorithm = compressor.getAlgorithm();
+            batch.sessionId = player.getSessionId();
+            this.synapseInterface.putPacket(batch);
             outboundQueue.clear();
         } catch (RuntimeException exception) {
             discardSequences(outboundQueue);
             throw exception;
         }
-        network.addUploadStatistic(buffer.length);
+        network.addUploadStatistic(size);
         if (metrics != null) {
-            metrics.bytesOut(buffer.length);
+            metrics.bytesOut(size);
         }
     }
 
@@ -354,6 +364,14 @@ public class SynapseEntryPutPacketThread extends Thread {
             packet.discard();
         }
         player.outboundQueue.clear();
+    }
+
+    private static void discardStalePackets(List<OutboundPacket> packets) {
+        packets.removeIf(packet -> {
+            if (!packet.isStale()) return false;
+            packet.discard();
+            return true;
+        });
     }
 
     private static void discardSequences(List<OutboundPacket> packets) {
@@ -384,18 +402,19 @@ public class SynapseEntryPutPacketThread extends Thread {
         BinaryStream packet();
     }
 
-    private record ForwardEntry(SynapsePlayer player, DataPacket packet) implements PacketEntry {
+    private record ForwardEntry(SynapsePlayer player, DataPacket packet, @Nullable BooleanSupplier valid) implements PacketEntry {
     }
 
     private record TransferEntry(SynapsePlayer player, SynapseDataPacket packet) implements PacketEntry {
     }
 
     @Nullable
-    private static OutboundPacket encodePacket(SynapsePlayer player, DataPacket original, boolean batchTail) {
+    private static OutboundPacket encodePacket(SynapsePlayer player, DataPacket original, boolean batchTail,
+                                               @Nullable BooleanSupplier valid) {
         try {
             if (!(original instanceof PacketSequence)) {
                 byte[] buffer = encodeSinglePacket(player, original);
-                return buffer == null ? null : new OutboundPacket(original, List.of(buffer), batchTail);
+                return buffer == null ? null : new OutboundPacket(original, List.of(buffer), batchTail, valid);
             }
             List<byte[]> buffers = new ArrayList<>();
             Deque<DataPacket> pending = new ArrayDeque<>();
@@ -416,7 +435,7 @@ public class SynapseEntryPutPacketThread extends Thread {
                     buffers.add(buffer);
                 }
             }
-            return new OutboundPacket(original, buffers, batchTail);
+            return new OutboundPacket(original, buffers, batchTail, valid);
         } catch (RuntimeException exception) {
             PacketSequence.discard(original);
             throw exception;
@@ -453,23 +472,6 @@ public class SynapseEntryPutPacketThread extends Thread {
         long more = this.tickUseTime - 10;
         if (more <= 0) return 100;
         return NukkitMath.round(10d / this.tickUseTime, 3) * 100;
-    }
-
-    private static byte[] batchPackets(List<OutboundPacket> packets, Compressor compressor) throws IOException {
-        int count = 0;
-        for (OutboundPacket packet : packets) {
-            count += packet.buffers().size();
-        }
-        byte[][] payload = new byte[count * 2][];
-        int index = 0;
-        for (OutboundPacket packet : packets) {
-            for (byte[] buffer : packet.buffers()) {
-                payload[index++] = Binary.writeUnsignedVarInt(buffer.length);
-                payload[index++] = buffer;
-            }
-        }
-        byte[] result = compressor.compress(payload, Server.getInstance().networkCompressionLevel);
-        return Binary.appendBytes((byte) ProtocolInfo.BATCH_PACKET, result);
     }
 
     public static void setMetrics(SynapseMetrics metrics) {

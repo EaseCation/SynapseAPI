@@ -1,5 +1,7 @@
 package org.itxtech.synapseapi;
 
+import org.itxtech.synapseapi.multiprotocol.protocol113.protocol.IPlayerAuthInputPacket;
+
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
@@ -25,6 +27,16 @@ final class ObserverMovementPublication {
 
     boolean hasPublication() {
         return published;
+    }
+
+    // 旧接入只有网络线程更新显示缓存，输入校验游标仍由玩家持有。
+    boolean legacyMovementChanged(IPlayerAuthInputPacket input) {
+        if (input.getDeltaX() == 0 && input.getDeltaZ() == 0 && input.getY() == y
+                && input.getYaw() == yaw && input.getPitch() == pitch) return false;
+        y = input.getY();
+        yaw = input.getYaw();
+        pitch = input.getPitch();
+        return true;
     }
 
     void publish(long tick, long epoch, float x, float y, float z, float yaw, float pitch,

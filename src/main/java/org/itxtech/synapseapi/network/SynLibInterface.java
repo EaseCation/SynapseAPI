@@ -5,6 +5,7 @@ import cn.nukkit.network.SourceInterface;
 import cn.nukkit.network.protocol.DataPacket;
 import org.itxtech.synapseapi.SynapsePlayer;
 
+import java.util.function.BooleanSupplier;
 
 /**
  * Created by boybook on 16/6/24.
@@ -53,6 +54,10 @@ public class SynLibInterface implements SourceInterface {
 
     public boolean supportsPacketSequences() {
         return this.synapseInterface.getPutPacketThread().supportsPacketSequences();
+    }
+
+    public void putPacket(SynapsePlayer player, DataPacket packet, BooleanSupplier valid) {
+        this.synapseInterface.getPutPacketThread().addMainToThread(player, packet, valid);
     }
 
     @Override
