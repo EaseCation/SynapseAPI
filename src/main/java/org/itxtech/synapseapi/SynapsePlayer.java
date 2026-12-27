@@ -693,7 +693,7 @@ public class SynapsePlayer extends Player {
             }
         }
 
-        CompoundTag nbt = offlinePlayerData != null ? offlinePlayerData : this.server.getOfflinePlayerData(this.username);
+        CompoundTag nbt = resolveLoginPlayerData();
         if (nbt == null) {
             this.close("", "disconnectionScreen.worldCorruption");
 
@@ -762,7 +762,7 @@ public class SynapsePlayer extends Player {
 
         nbt.putLong("lastPlayed", System.currentTimeMillis() / 1000);
 
-        if (this.server.getAutoSave()) {
+        if (this.server.getAutoSave() && shouldPersistPlayerData()) {
             this.server.saveOfflinePlayerData(this.username, nbt, true);
         }
 
