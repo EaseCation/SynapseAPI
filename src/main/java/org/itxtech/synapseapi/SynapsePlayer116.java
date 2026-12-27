@@ -3458,7 +3458,7 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 		if (preparingAuthoritativeDisconnect) {
 			async = false;
 		}
-		if (isServerAuthoritativeInventoryEnabled() && namedTag != null) {
+		if (shouldPersistPlayerData() && isServerAuthoritativeInventoryEnabled() && namedTag != null) {
 			ListTag<CompoundTag> saved = TemporaryInventoryRecovery.snapshot(
 					detachedTemporaryInventories ? List.of() : getTemporaryInventories(), temporaryInventoryRecovery);
 			namedTag.putList(saved);
