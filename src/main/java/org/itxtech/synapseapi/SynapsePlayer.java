@@ -2220,6 +2220,7 @@ public class SynapsePlayer extends Player {
             packet.neteaseMode = isNetEaseClient();
         }
         @Nullable ViewRemovalSource removal = this.captureViewRemovalSource(packet);
+        int epoch = getChunkStreamEpoch();
         @Nullable ChunkSendContext chunk = this.captureChunkSequenceContext(packet);
         DataPacketSendEvent event = new DataPacketSendEvent(this, packet);
         try {
@@ -2238,6 +2239,7 @@ public class SynapsePlayer extends Player {
                 && containsPacket(finalPacket, source::references)
                 || motion != null && !motion.isCurrent(this) && containsPacket(finalPacket, motion::references)
                 || removal != null && !removal.isCurrent(this) && containsPacket(finalPacket, removal::references)
+                || epoch != getChunkStreamEpoch() && containsPacket(packet, Player::isChunkScopedPacket)
                 || chunk != null && !chunk.isCurrent(this) && containsPacket(finalPacket, chunk::references)
                 || hasStaleMetadataFlags(finalPacket, metadataSources)) {
             PacketSequence.discard(finalPacket);

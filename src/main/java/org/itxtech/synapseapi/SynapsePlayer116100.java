@@ -5089,6 +5089,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
     @Override
     public void sendSubChunks(int dimension, int x, int z, int subChunkCount, ChunkCachedData cachedData, Map<StaticVersion, byte[][]> payload, byte[] heightMapType, byte[][] heightMap) {
+        int epoch = getChunkStreamEpoch();
         @Nullable ChunkSendContext chunkContext = this.captureChunkSendContext();
         if (!this.connected) {
             return;
@@ -5127,7 +5128,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 }
                 pk.requestResult = SubChunkPacket.REQUEST_RESULT_SUCCESS_ALL_AIR;
                 this.dataPacket(pk);
-                if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+                if (epoch != getChunkStreamEpoch() || chunkContext != null && !chunkContext.isCurrent(this)) return;
                 iter.remove();
                 continue;
             } else if (index >= subChunkCount) {
@@ -5135,7 +5136,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 pk.heightMapType = SubChunkPacket.HEIGHT_MAP_TYPE_ALL_TOO_LOW;
                 pk.requestResult = SubChunkPacket.REQUEST_RESULT_SUCCESS_ALL_AIR;
                 this.dataPacket(pk);
-                if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+                if (epoch != getChunkStreamEpoch() || chunkContext != null && !chunkContext.isCurrent(this)) return;
                 iter.remove();
                 continue;
             }
@@ -5170,7 +5171,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 pk.heightMap = heightMap[index];
             }
             this.dataPacket(pk);
-            if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+            if (epoch != getChunkStreamEpoch() || chunkContext != null && !chunkContext.isCurrent(this)) return;
             iter.remove();
         }
 
@@ -5181,6 +5182,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
     @Override
     public void sendSubChunks(int dimension, int x, int z, int subChunkCount, ChunkCachedData cachedData, byte[] heightMapType, byte[][] heightMap) {
+        int epoch = getChunkStreamEpoch();
         @Nullable ChunkSendContext chunkContext = this.captureChunkSendContext();
         if (!this.connected) {
             return;
@@ -5221,7 +5223,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 }
                 pk.requestResult = SubChunkPacket.REQUEST_RESULT_SUCCESS_ALL_AIR;
                 this.dataPacket(pk);
-                if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+                if (epoch != getChunkStreamEpoch() || chunkContext != null && !chunkContext.isCurrent(this)) return;
                 iter.remove();
                 continue;
             } else if (index >= subChunkCount) {
@@ -5234,7 +5236,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 pk.heightMapType = SubChunkPacket.HEIGHT_MAP_TYPE_ALL_TOO_LOW;
                 pk.requestResult = SubChunkPacket.REQUEST_RESULT_SUCCESS_ALL_AIR;
                 this.dataPacket(pk);
-                if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+                if (epoch != getChunkStreamEpoch() || chunkContext != null && !chunkContext.isCurrent(this)) return;
                 iter.remove();
                 continue;
             }
@@ -5253,7 +5255,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                     pk.heightMap = heightMap[index];
                 }
                 this.dataPacket(pk);
-                if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+                if (epoch != getChunkStreamEpoch() || chunkContext != null && !chunkContext.isCurrent(this)) return;
             } else if (this.isBlobCacheAvailable() && this.isSubChunkBlobCacheEnabled() && !centerChunk) {
                 long[] ids;
                 Long2ObjectMap<byte[]> blobs;
@@ -5279,7 +5281,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 pk.heightMapType = heightMapType[index];
                 pk.heightMap = heightMap[index];
                 this.dataPacket(pk);
-                if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+                if (epoch != getChunkStreamEpoch() || chunkContext != null && !chunkContext.isCurrent(this)) return;
             } else if (isNeedLevelChangeLoadScreen()) {
                 SubChunkPacket uncompressed = packetsUncompressed[index];
 
@@ -5293,10 +5295,10 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 pk.heightMapType = uncompressed.heightMapType;
                 pk.heightMap = uncompressed.heightMap;
                 this.dataPacket(pk);
-                if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+                if (epoch != getChunkStreamEpoch() || chunkContext != null && !chunkContext.isCurrent(this)) return;
             } else {
                 this.dataPacket(packets[index]);
-                if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+                if (epoch != getChunkStreamEpoch() || chunkContext != null && !chunkContext.isCurrent(this)) return;
             }
 
             iter.remove();
@@ -5309,6 +5311,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
     @Override
     public void onSubChunkRequestFail(int dimension, int x, int z) {
+        int epoch = getChunkStreamEpoch();
         @Nullable ChunkSendContext chunkContext = this.captureChunkSendContext();
         if (!this.connected) {
             return;
@@ -5331,7 +5334,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             pk.requestResult = getLoaderId() <= 0 ? SubChunkPacket.REQUEST_RESULT_PLAYER_NOT_FOUND
                     : SubChunkPacket.REQUEST_RESULT_NO_SUCH_CHUNK;
             this.dataPacket(pk);
-            if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+            if (epoch != getChunkStreamEpoch() || chunkContext != null && !chunkContext.isCurrent(this)) return;
 
             iter.remove();
         }
@@ -5420,7 +5423,6 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 IntSet requests = subChunkSendQueue.get(key);
                 if (requests != null && requests.isEmpty()) {
                     subChunkSendQueue.remove(key);
-                    level.cancelSubChunkRequest(key, this);
                 }
             }
             if (viewRefreshes.isEmpty()) {
@@ -5469,6 +5471,11 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 break;
             }
         }
+    }
+
+    @Override
+    public boolean hasPendingSubChunkRequest(long index) {
+        return subChunkSendQueue.containsKey(index);
     }
 
     @Override

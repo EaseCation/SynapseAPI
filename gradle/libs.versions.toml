@@ -1,7 +1,7 @@
 [versions]
 junit = "6.1.3"
 mockito = "5.24.0"
-nukkit = "40beda92b2d6565ba09634bf355e5596c95d25ad"
+nukkit = "d520a464d60deb56fd7be8348b8be205bced3957"
 
 [plugins]
 shadow = { id = "com.gradleup.shadow", version = "9.6.1" }
