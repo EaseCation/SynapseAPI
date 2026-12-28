@@ -4795,6 +4795,17 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         if (getProtocol() < AbstractProtocol.PROTOCOL_118.getProtocolStart()) {
             return;
         }
+        if (getChunkView(Level.chunkHash(subChunkBlockX >> 4, subChunkBlockZ >> 4)) != null) {
+            // 选中视图时先交给通用发包路径映射，再转换为客户端协议。
+            UpdateSubChunkBlocksPacket update = new UpdateSubChunkBlocksPacket();
+            update.subChunkBlockX = subChunkBlockX;
+            update.subChunkBlockY = subChunkBlockY;
+            update.subChunkBlockZ = subChunkBlockZ;
+            update.layer0 = layer0;
+            update.layer1 = layer1;
+            dataPacket(update);
+            return;
+        }
         AbstractProtocol protocol = getAbstractProtocol();
         boolean netease = isNetEaseClient();
 
@@ -5345,11 +5356,15 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
     @Override
     protected void clearSubChunkQueues() {
         viewRefreshes = null;
+        int epoch = getChunkStreamEpoch();
         this.clearSubChunkQueue(this.subChunkSendQueue);
-        this.clearSubChunkQueue(this.subChunkRequestQueue);
+        if (epoch == getChunkStreamEpoch()) {
+            this.clearSubChunkQueue(this.subChunkRequestQueue);
+        }
     }
 
     protected void clearSubChunkQueue(Long2ObjectMap<IntSet> subChunkQueue) {
+        int epoch = getChunkStreamEpoch();
         ObjectIterator<Long2ObjectMap.Entry<IntSet>> iter = subChunkQueue.long2ObjectEntrySet().iterator();
         while (iter.hasNext()) {
             Long2ObjectMap.Entry<IntSet> entry = iter.next();
@@ -5369,7 +5384,10 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 pk.subChunkZ = chunkZ;
                 pk.requestResult = SubChunkPacket.REQUEST_RESULT_NO_SUCH_CHUNK;
                 this.dataPacket(pk);
-
+                // 发包回调可能重置区块流并清空两张表，此后不能再操作原迭代器。
+                if (epoch != getChunkStreamEpoch()) {
+                    return;
+                }
                 yIter.remove();
             }
             iter.remove();
