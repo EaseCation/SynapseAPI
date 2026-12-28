@@ -131,6 +131,7 @@ public class SynapsePlayer112 extends SynapsePlayer19 {
 
 	@Override
 	public void sendChunk(int dimension, int x, int z, int subChunkCount, ChunkCachedData cachedData, DataPacket packet) {
+		int epoch = getChunkStreamEpoch();
 		@Nullable ChunkSendContext chunkContext = this.captureChunkSendContext();
 		if (!this.isBlobCacheAvailable() || this.isBlobCacheDisabled()) {
 			super.sendChunk(dimension, x, z, subChunkCount, cachedData, packet);
@@ -139,7 +140,7 @@ public class SynapsePlayer112 extends SynapsePlayer19 {
 				return;
 			}
 			this.noticeChunkPublisherUpdate();
-			if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+			if (!isChunkSendCurrent(epoch, chunkContext)) return;
 			long chunkHash = Level.chunkHash(x, z);
 
 			ChunkBlobCache blobCache = cachedData.getBlobCache();
@@ -165,7 +166,7 @@ public class SynapsePlayer112 extends SynapsePlayer19 {
 			pk.data = blobCache.getFullChunkPayload();
 			pk.setReliability(RakNetReliability.RELIABLE_ORDERED);
 			this.dataPacket(pk);
-			if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+			if (!isChunkSendCurrent(epoch, chunkContext)) return;
 
 			this.sendQueuedChunk = false;
 
@@ -175,7 +176,7 @@ public class SynapsePlayer112 extends SynapsePlayer19 {
 				for (Entity entity : this.level.getChunkEntities(x, z).values()) {
 					if (this != entity && !entity.closed && entity.isAlive() && entity.isWithinEntityViewDistance(this)) {
 						entity.spawnTo(this);
-						if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+						if (!isChunkSendCurrent(epoch, chunkContext)) return;
 					}
 				}
 			}
@@ -193,12 +194,13 @@ public class SynapsePlayer112 extends SynapsePlayer19 {
 
 	@Override
 	public void sendChunk(int dimension, int x, int z, int subChunkCount, ChunkCachedData cachedData, byte[] payload, byte[] subModePayload) {
+		int epoch = getChunkStreamEpoch();
 		@Nullable ChunkSendContext chunkContext = this.captureChunkSendContext();
 		if (!this.connected) {
 			return;
 		}
 		this.noticeChunkPublisherUpdate();
-		if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+		if (!isChunkSendCurrent(epoch, chunkContext)) return;
 		long chunkHash = Level.chunkHash(x, z);
 
 		this.usedChunks.put(chunkHash, true);
@@ -251,7 +253,7 @@ public class SynapsePlayer112 extends SynapsePlayer19 {
 		}
 
 		this.dataPacket(pk);
-		if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+		if (!isChunkSendCurrent(epoch, chunkContext)) return;
 
 		if (!this.spawnChunkBlockEntities(x, z, chunkContext)) return;
 
@@ -259,7 +261,7 @@ public class SynapsePlayer112 extends SynapsePlayer19 {
 			for (Entity entity : this.level.getChunkEntities(x, z).values()) {
 				if (this != entity && !entity.closed && entity.isAlive() && entity.isWithinEntityViewDistance(this)) {
 					entity.spawnTo(this);
-					if (chunkContext != null && !chunkContext.isCurrent(this)) return;
+					if (!isChunkSendCurrent(epoch, chunkContext)) return;
 				}
 			}
 		}
