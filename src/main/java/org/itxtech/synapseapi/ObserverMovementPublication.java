@@ -29,10 +29,11 @@ final class ObserverMovementPublication {
         return published;
     }
 
-    // 旧接入只有网络线程更新显示缓存，输入校验游标仍由玩家持有。
     boolean legacyMovementChanged(IPlayerAuthInputPacket input) {
         if (input.getDeltaX() == 0 && input.getDeltaZ() == 0 && input.getY() == y
-                && input.getYaw() == yaw && input.getPitch() == pitch) return false;
+                && input.getYaw() == yaw && input.getPitch() == pitch) {
+            return false;
+        }
         y = input.getY();
         yaw = input.getYaw();
         pitch = input.getPitch();

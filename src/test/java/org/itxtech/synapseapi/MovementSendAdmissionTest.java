@@ -7,11 +7,8 @@ import cn.nukkit.data.ServerConfiguration;
 import cn.nukkit.entity.attribute.Attribute;
 import cn.nukkit.entity.Entity;
 import cn.nukkit.entity.data.EntityMetadata;
-import cn.nukkit.event.player.PlayerMoveEvent;
 import cn.nukkit.event.server.DataPacketSendEvent;
 import cn.nukkit.level.Level;
-import cn.nukkit.level.format.generic.BaseFullChunk;
-import cn.nukkit.math.Vector3;
 import cn.nukkit.item.Item;
 import cn.nukkit.network.Compressor;
 import cn.nukkit.network.SourceInterface;
@@ -28,25 +25,16 @@ import cn.nukkit.network.protocol.SetEntityDataPacket;
 import cn.nukkit.network.protocol.SetEntityMotionPacket;
 import cn.nukkit.network.protocol.TextPacket;
 import cn.nukkit.plugin.PluginManager;
-import io.netty.buffer.ByteBuf;
-import io.netty.channel.embedded.EmbeddedChannel;
 import org.itxtech.synapseapi.multiprotocol.AbstractProtocol;
 import org.itxtech.synapseapi.multiprotocol.protocol116220.protocol.PlayerAuthInputPacket116220;
 import org.itxtech.synapseapi.multiprotocol.protocol11920.protocol.NetworkChunkPublisherUpdatePacket11920;
-import org.itxtech.synapseapi.network.MovementRedirectPacket;
-import org.itxtech.synapseapi.network.OutboundPacket;
 import org.itxtech.synapseapi.network.protocol.PacketSequence;
-import org.itxtech.synapseapi.network.protocol.spp.RedirectPacket;
-import org.itxtech.synapseapi.network.synlib.SynapsePacketDecoder;
-import org.itxtech.synapseapi.network.synlib.SynapsePacketEncoder;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
 import java.net.InetSocketAddress;
-import java.util.Arrays;
-import java.util.BitSet;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -71,19 +59,18 @@ class MovementSendAdmissionTest {
     }
 
     @Test
-    void suppressionFollowsTheSenderAndResumesWithFreshDisplayState() {
+    void pausedSenderPublishesCommittedMovementAndResumesWithFreshDisplayState() {
         Fixture fixture = new Fixture(true, true);
-        fixture.actor.enableBroadcast();
+        fixture.actor.enableObserverBroadcast();
         fixture.recipient.setRawMovementBroadcastSuppressed(true);
-        fixture.actor.broadcast(10, 2);
-        fixture.actor.setRawMovementBroadcastSuppressed(false);
-        fixture.actor.broadcast(11, 2);
+        fixture.actor.broadcastInput(10, 2);
+        ObserverMovementPublication first = fixture.actor.rawMovementPublication();
         fixture.actor.setRawMovementBroadcastSuppressed(true);
-        fixture.actor.broadcast(12, 4);
-        fixture.actor.setRawMovementBroadcastSuppressed(true);
+        fixture.actor.broadcastInput(11, 4);
         fixture.actor.addMovement(1, 0, 0, 0, 0, 0);
         fixture.actor.setRawMovementBroadcastSuppressed(false);
-        fixture.actor.broadcast(13, 2);
+        fixture.actor.sendRawMovement(first, fixture.recipient, fixture.movement());
+        fixture.actor.broadcastInput(12, 2);
 
         List<DataPacket> sent = fixture.sent(3);
         assertEquals(2, assertInstanceOf(MovePlayerPacket.class, sent.get(0)).x);
@@ -92,83 +79,24 @@ class MovementSendAdmissionTest {
     }
 
     @Test
-    void togglingInTheSendEventRetiresTheOuterSequenceButKeepsTheCorrection() {
-        Fixture fixture = new Fixture(true, true);
-        fixture.actor.enableBroadcast();
-        AtomicInteger dropped = new AtomicInteger();
-        fixture.onMove(event -> {
-            MovePlayerPacket move = (MovePlayerPacket) event.getPacket();
-            if (move.mode == MovePlayerPacket.MODE_TELEPORT) return;
-            event.setPacket(new PacketSequence(List.of(event.getPacket()), () -> {}, dropped::incrementAndGet));
-            fixture.actor.setRawMovementBroadcastSuppressed(true);
-            fixture.actor.sendPosition(new Vector3(1, 0, 0), 0, 0, MovePlayerPacket.MODE_TELEPORT,
-                    new Player[]{fixture.recipient});
-            fixture.actor.setRawMovementBroadcastSuppressed(false);
-        });
+    void legacyFallbackReadsTheSenderOverrideAndStillHonorsTheServerSetting() {
+        Fixture fixture = new Fixture(false, false);
+        SynapseEntry entry = mock(SynapseEntry.class);
+        SynapseAPI api = mock(SynapseAPI.class);
+        when(entry.getSynapse()).thenReturn(api);
+        when(api.isNetworkBroadcastPlayerMove()).thenReturn(true);
+        fixture.actor.synapseEntry = entry;
+        fixture.recipient.synapseEntry = entry;
+        assertTrue(fixture.actor.isLegacyMovementBroadcastEnabled());
 
-        fixture.actor.broadcast(20, 4);
-        MovePlayerPacket correction = assertInstanceOf(MovePlayerPacket.class, fixture.sent(1).getFirst());
-        assertEquals(MovePlayerPacket.MODE_TELEPORT, correction.mode);
-        assertEquals(1, correction.x);
-        assertEquals(1, dropped.get());
-    }
-
-    @Test
-    void finalEncodingRemovesOnlyRetiredMovementsFromAnAlreadyCompressedBatch() throws Exception {
-        Fixture fixture = new Fixture(true, true);
-        SynapsePlayer.RawMovementBroadcast first = fixture.actor.captureRawMovementBroadcast(0);
-        SynapsePlayer.RawMovementBroadcast second = fixture.recipient.captureRawMovementBroadcast(0);
-        OutboundPacket expired = new OutboundPacket(fixture.movement(), List.of(new byte[150]), false, first);
-        OutboundPacket current = new OutboundPacket(fixture.movement(), List.of(new byte[]{2, 3}), false, second);
-        OutboundPacket ordinary = new OutboundPacket(new TextPacket(), List.of(new byte[]{4}), false);
-        RedirectPacket batch = MovementRedirectPacket.batch(List.of(expired, current, expired, ordinary), Compressor.SNAPPY, 1);
-        batch.sessionId = fixture.recipient.getSessionId();
-        batch.compressionAlgorithm = Compressor.SNAPPY.getAlgorithm();
-        batch.encode();
         fixture.actor.setRawMovementBroadcastSuppressed(true);
+        assertFalse(fixture.actor.isLegacyMovementBroadcastEnabled());
+        assertTrue(fixture.recipient.isLegacyMovementBroadcastEnabled());
+
         fixture.actor.setRawMovementBroadcastSuppressed(false);
-
-        EmbeddedChannel channel = new EmbeddedChannel(new SynapsePacketEncoder(), new SynapsePacketDecoder());
-        try {
-            channel.writeOutbound(MovementRedirectPacket.single(expired));
-            ByteBuf skipped = channel.readOutbound();
-            if (skipped != null) {
-                assertFalse(skipped.isReadable());
-                skipped.release();
-            }
-            assertTrue(channel.writeOutbound(batch));
-            assertTrue(channel.writeInbound(channel.<ByteBuf>readOutbound()));
-            RedirectPacket decoded = channel.readInbound();
-            decoded.decode();
-            assertEquals(batch.sessionId, decoded.sessionId);
-            byte[] data = decoded.mcpeBuffer;
-            assertEquals((byte) ProtocolInfo.BATCH_PACKET, data[0]);
-            assertArrayEquals(new byte[]{2, 2, 3, 1, 4},
-                    Compressor.SNAPPY.decompress(Arrays.copyOfRange(data, 1, data.length)));
-        } finally {
-            channel.finishAndReleaseAll();
-        }
-    }
-
-    @Test
-    void pausedLegacyMovementPublishesOnlyAcceptedTurnsEvenWhenTheSubclassSkipsBroadcast() {
-        for (boolean skipBroadcast : new boolean[]{false, true}) {
-            Fixture fixture = new Fixture(false, false);
-            fixture.actor.enableBroadcast();
-            fixture.actor.skipLegacyBroadcast = skipBroadcast;
-            fixture.actor.setRawMovementBroadcastSuppressed(true);
-            fixture.actor.turn(40);
-            doAnswer(call -> {
-                call.<PlayerMoveEvent>getArgument(0).setCancelled();
-                return null;
-            }).when(fixture.plugins).callEvent(any(PlayerMoveEvent.class));
-            fixture.actor.turn(80);
-
-            verify(fixture.plugins, times(2)).callEvent(any(PlayerMoveEvent.class));
-            MovePlayerPacket move = assertInstanceOf(MovePlayerPacket.class, fixture.sent(1).getFirst());
-            assertEquals(40, move.yaw);
-            assertEquals(fixture.actor.getId(), move.eid);
-        }
+        assertTrue(fixture.actor.isLegacyMovementBroadcastEnabled());
+        when(api.isNetworkBroadcastPlayerMove()).thenReturn(false);
+        assertFalse(fixture.actor.isLegacyMovementBroadcastEnabled());
     }
 
     @Test
@@ -761,7 +689,7 @@ class MovementSendAdmissionTest {
         private final boolean enabled;
         private long observedEpoch;
         private boolean healthy = true;
-        private boolean skipLegacyBroadcast;
+        private boolean observerBroadcast;
 
         private ProbePlayer(SourceInterface transport, boolean enabled) {
             super(transport, null, 0L, InetSocketAddress.createUnresolved("localhost", 0));
@@ -772,42 +700,6 @@ class MovementSendAdmissionTest {
             this.protocol = AbstractProtocol.PROTOCOL_121_20.getProtocolStart();
         }
 
-        private void enableBroadcast() {
-            this.synapseEntry = mock(SynapseEntry.class);
-            when(this.synapseEntry.isMainThreadInputEnabled()).thenReturn(enabled);
-            when(this.synapseEntry.isObserverRawBroadcastEnabled()).thenReturn(true);
-            this.bindInputSession(enabled ? new ServerInputDispatcher.Session(this.getSessionId()) : null);
-        }
-
-        private void broadcast(long tick, float x) {
-            PlayerAuthInputPacket116220 input = new PlayerAuthInputPacket116220();
-            input.tick = tick;
-            input.inputFlags = new BitSet();
-            input.x = x;
-            input.y = 1.62f;
-            this.broadcastObserverInput(input, this.captureRawMovementBroadcast(this.getMovementEpoch()));
-        }
-
-        private void turn(float yaw) {
-            this.spawned = true;
-            this.firstMove = false;
-            this.chunk = mock(BaseFullChunk.class);
-            when(this.chunk.isGenerated()).thenReturn(true);
-            this.yaw = yaw;
-            this.newPosition = new Vector3(this.x, this.y, this.z);
-            this.processMovement(1);
-        }
-
-        @Override
-        public boolean isServerAuthoritativeMovementEnabled() {
-            return true;
-        }
-
-        @Override
-        public void addMovement(double x, double y, double z, double yaw, double pitch, double headYaw) {
-            if (!skipLegacyBroadcast) super.addMovement(x, y, z, yaw, pitch, headYaw);
-        }
-
         @Override public boolean isMainThreadInputEnabled() { return this.enabled; }
         @Override public long getMovementEpoch() { return this.observedEpoch; }
         @Override public boolean isOnline() { return true; }
@@ -815,5 +707,28 @@ class MovementSendAdmissionTest {
         @Override public boolean isNetEaseClient() { return false; }
         @Override public int getEntityViewDistance() { return 16; }
         @Override protected float getBaseOffset() { return 1.62f; }
+
+        private void enableObserverBroadcast() {
+            this.observerBroadcast = true;
+            this.bindInputSession(new ServerInputDispatcher.Session(this.getSessionId()));
+        }
+
+        private void broadcastInput(long tick, float x) {
+            PlayerAuthInputPacket116220 packet = new PlayerAuthInputPacket116220();
+            packet.tick = tick;
+            packet.x = x;
+            packet.y = 1.62f;
+            this.broadcastObserverInput(packet, this.getMovementEpoch(), this.rawMovementPublication());
+        }
+
+        @Override
+        protected boolean isObserverRawBroadcastEnabled() {
+            return this.observerBroadcast;
+        }
+
+        @Override
+        public boolean isServerAuthoritativeMovementEnabled() {
+            return this.observerBroadcast;
+        }
     }
 }

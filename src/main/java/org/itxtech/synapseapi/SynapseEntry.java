@@ -549,11 +549,11 @@ public class SynapseEntry {
     }
 
     final boolean isObserverRawBroadcastEnabled() {
-        return inputDispatcher == null ? synapse.isNetworkBroadcastPlayerMove() : synapse.isObserverRawBroadcast();
+        return inputDispatcher != null && synapse.isObserverRawBroadcast();
     }
 
     private void publishRedirect(SynapsePlayer player, DataPacket packet, long movementEpoch, long receivedNanos,
-                                 @Nullable SynapsePlayer.RawMovementBroadcast raw) {
+                                 @Nullable ObserverMovementPublication rawMovement) {
         RedirectPacketEntry entry = new RedirectPacketEntry(player, packet, movementEpoch);
         if (inputDispatcher == null) {
             redirectPacketQueue.offer(entry);
@@ -593,7 +593,7 @@ public class SynapseEntry {
             }, betweenTicks, receivedNanos);
             // 完整输入先入原 FIFO；显示回调出错或变慢不能阻止这一帧进入主线程。
             if (packet instanceof IPlayerAuthInputPacket input && synapse.isObserverRawBroadcast()) {
-                player.broadcastObserverInput(input, raw);
+                player.broadcastObserverInput(input, movementEpoch, rawMovement);
             }
         }
     }
@@ -826,11 +826,8 @@ public class SynapseEntry {
                 }
                 if (player != null && !player.isClosed() && !player.isViolated()) {
                     // 同一原始批包共享接入代际，解包期间发生传送也不能给后半批旧输入换代。
-                    long movementEpoch = player.getMovementEpoch();
-                    boolean broadcast = isObserverRawBroadcastEnabled();
-                    boolean legacyBroadcast = broadcast && inputDispatcher == null;
-                    @Nullable SynapsePlayer.RawMovementBroadcast raw = broadcast
-                            ? player.captureRawMovementBroadcast(movementEpoch) : null;
+                    long movementEpoch = inputDispatcher == null ? 0 : player.getMovementEpoch();
+                    @Nullable ObserverMovementPublication rawMovement = player.rawMovementPublication();
                     DataPacket pk0 = PacketRegister.getFullPacket(redirectPacket.mcpeBuffer, redirectPacket.protocol);
                     //Server.getInstance().getLogger().info("to server : " + pk0.getClass().getName());
                     if (pk0 != null) {
@@ -893,12 +890,12 @@ public class SynapseEntry {
                                         continue;
                                     }
 
-                                    publishRedirect(player, subPacket, movementEpoch, redirectPacket.receivedNanos, raw);
+                                    publishRedirect(player, subPacket, movementEpoch, redirectPacket.receivedNanos, rawMovement);
 
-                                    if (legacyBroadcast && player.isOnline()) {
+                                    if (SynapseAPI.getInstance().isNetworkBroadcastPlayerMove() && player.isOnline()) {
                                         //玩家体验优化：直接不经过主线程广播玩家移动，插件过度干预可能会造成移动鬼畜问题
                                         boolean serverAuthoritativeMovement = player.isServerAuthoritativeMovementEnabled();
-                                        if (!serverAuthoritativeMovement && raw != null && subPacket instanceof MovePlayerPacket) {
+                                        if (!serverAuthoritativeMovement && rawMovement != null && subPacket instanceof MovePlayerPacket) {
                                             // 判断是否和玩家自身在附近区块，过滤 TP 后客户端发来的旧坐标包
                                             if (!isPositionNearPlayer(((MovePlayerPacket) subPacket).x, ((MovePlayerPacket) subPacket).y, ((MovePlayerPacket) subPacket).z, player)) {
                                                 continue;
@@ -913,12 +910,12 @@ public class SynapseEntry {
                                                         newMovePacket.fromDefault(subPacket);
                                                         newMovePacket.setChannel(DataPacket.CHANNEL_PLAYER_MOVING);
                                                     }
-                                                    raw.send(viewer, newMovePacket);
+                                                    player.sendRawMovement(rawMovement, viewer, newMovePacket);
                                                 } else {
-                                                    raw.send(viewer, subPacket);
+                                                    player.sendRawMovement(rawMovement, viewer, subPacket);
                                                 }
                                             }
-                                        } else if (!serverAuthoritativeMovement && raw != null && subPacket instanceof MovePlayerPacket116100NE) {
+                                        } else if (!serverAuthoritativeMovement && rawMovement != null && subPacket instanceof MovePlayerPacket116100NE) {
                                             // 判断是否和玩家自身在附近区块，过滤 TP 后客户端发来的旧坐标包
                                             if (!isPositionNearPlayer(((MovePlayerPacket116100NE) subPacket).x, ((MovePlayerPacket116100NE) subPacket).y, ((MovePlayerPacket116100NE) subPacket).z, player)) {
                                                 continue;
@@ -945,9 +942,9 @@ public class SynapseEntry {
 //                                                        oldMovePacket.frame = ((MovePlayerPacket116100NE) subPacket).frame;
                                                         oldMovePacket.setChannel(DataPacket.CHANNEL_PLAYER_MOVING);
                                                     }
-                                                    raw.send(viewer, oldMovePacket);
+                                                    player.sendRawMovement(rawMovement, viewer, oldMovePacket);
                                                 } else {
-                                                    raw.send(viewer, subPacket);
+                                                    player.sendRawMovement(rawMovement, viewer, subPacket);
                                                 }
                                             }
                                         } else if (serverAuthoritativeMovement && subPacket instanceof IPlayerAuthInputPacket authInputPacket) {
@@ -958,13 +955,13 @@ public class SynapseEntry {
                                                 break HANDLER;
                                             }
                                             player.lastAuthInputPacketTick = tick;
-                                            if (raw == null || !raw.getAsBoolean()) continue;
+                                            if (rawMovement == null) continue;
 
                                             // 判断是否和玩家自身在附近区块，过滤 TP 后客户端发来的旧坐标包
                                             if (!isPositionNearPlayer(authInputPacket.getX(), authInputPacket.getY(), authInputPacket.getZ(), player)) {
                                                 continue;
                                             }
-                                            if (raw.publication().legacyMovementChanged(authInputPacket)) {
+                                            if (rawMovement.legacyMovementChanged(authInputPacket)) {
                                                 //Server.getInstance().getLogger().info(player.getName() + ": nkY=" + player.getY() + " y=" + authInputPacket.y + " deltaX=" + authInputPacket.deltaX + " deltaY=" + authInputPacket.deltaY + " deltaZ=" + authInputPacket.deltaZ + " moveVecX=" + authInputPacket.moveVecX + " moveVecZ=" + authInputPacket.moveVecZ);
                                                 MovePlayerPacket packet = new MovePlayerPacket();
                                                 packet.eid = player.getId();
@@ -988,7 +985,7 @@ public class SynapseEntry {
                                                 }
                                                 packet.setChannel(DataPacket.CHANNEL_PLAYER_MOVING);
                                                 for (Player viewer : new ObjectArrayList<>(player.getViewers().values())) {
-                                                    raw.send(viewer, packet);
+                                                    player.sendRawMovement(rawMovement, viewer, packet);
                                                 }
                                             }
                                         }
@@ -1015,14 +1012,15 @@ public class SynapseEntry {
                                 player.violationIncomingThread = player.getViolationLevel();
                             }
                         } else {
-                            publishRedirect(player, pk0, movementEpoch, redirectPacket.receivedNanos, raw);
-                            if (legacyBroadcast && raw != null && !player.isServerAuthoritativeMovementEnabled()
+                            publishRedirect(player, pk0, movementEpoch, redirectPacket.receivedNanos, rawMovement);
+                            if (rawMovement != null && SynapseAPI.getInstance().isNetworkBroadcastPlayerMove()
+                                    && !player.isServerAuthoritativeMovementEnabled()
                                     && pk0 instanceof MovePlayerPacket movePacket) {
                                 // 玩家体验优化：直接不经过主线程广播玩家移动，插件过度干预可能会造成移动鬼畜问题
                                 // 判断是否和玩家自身在附近区块，过滤 TP 后客户端发来的旧坐标包
                                 if (isPositionNearPlayer(movePacket.x, movePacket.y, movePacket.z, player)) {
                                     movePacket.eid = player.getId();
-                                    player.getViewers().values().forEach(viewer -> raw.send(viewer, pk0));
+                                    player.getViewers().values().forEach(viewer -> player.sendRawMovement(rawMovement, viewer, pk0));
                                 }
                             }
                         }

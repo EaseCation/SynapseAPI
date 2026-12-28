@@ -3,7 +3,6 @@ package org.itxtech.synapseapi.network.synlib;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.MessageToByteEncoder;
-import org.itxtech.synapseapi.network.MovementRedirectPacket;
 import org.itxtech.synapseapi.network.protocol.spp.SynapseDataPacket;
 
 /**
@@ -17,10 +16,6 @@ public class SynapsePacketEncoder extends MessageToByteEncoder<SynapseDataPacket
 
     @Override
     protected void encode(ChannelHandlerContext ctx, SynapseDataPacket packet, ByteBuf out) throws Exception {
-        if (packet instanceof MovementRedirectPacket movement) {
-            packet = movement.forWrite();
-            if (packet == null) return;
-        }
         if (!packet.isEncoded) packet.encode();
         byte[] body = packet.getBuffer();
         out.writeShort(SynapseProtocolHeader.MAGIC)  //header
