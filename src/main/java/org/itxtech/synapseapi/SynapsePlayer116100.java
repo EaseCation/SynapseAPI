@@ -5415,7 +5415,14 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
     protected void supersedeChunkView(long key) {
         if (viewRefreshes != null) {
             viewRefreshes.waiting.remove(key);
-            viewRefreshes.active.remove(key);
+            if (viewRefreshes.active.remove(key) != null) {
+                // 纯补发只占一个空集合。合并过客户端请求的列仍需正常结算。
+                IntSet requests = subChunkSendQueue.get(key);
+                if (requests != null && requests.isEmpty()) {
+                    subChunkSendQueue.remove(key);
+                    level.cancelSubChunkRequest(key, this);
+                }
+            }
             if (viewRefreshes.isEmpty()) {
                 viewRefreshes = null;
             }
@@ -5428,11 +5435,10 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             return;
         }
         long key = Level.chunkHash(x, z);
+        supersedeChunkView(key);
         if (viewRefreshes == null) {
             viewRefreshes = new ViewRefreshes();
         }
-        viewRefreshes.active.remove(key);
-        viewRefreshes.waiting.remove(key);
         viewRefreshes.waiting.put(key, new ViewRefresh(server.getTick(), subChunkCount, false));
     }
 
