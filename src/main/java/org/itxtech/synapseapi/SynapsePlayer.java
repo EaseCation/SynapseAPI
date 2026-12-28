@@ -2201,6 +2201,7 @@ public class SynapsePlayer extends Player {
     @Override
     public boolean dataPacket(DataPacket packet) {
         if (!this.isSynapseLogin) return super.dataPacket(packet);
+        packet = applyChunkView(packet);
         if (this.isStaleMapImage(packet)) {
             PacketSequence.discard(packet);
             return false;
