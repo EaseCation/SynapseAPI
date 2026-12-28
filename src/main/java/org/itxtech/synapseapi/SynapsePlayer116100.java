@@ -1,6 +1,5 @@
 package org.itxtech.synapseapi;
 
-import cn.nukkit.inventory.InventorySlotReference;
 import cn.nukkit.AdventureSettings;
 import cn.nukkit.AdventureSettings.Type;
 import cn.nukkit.Player;
@@ -43,6 +42,7 @@ import cn.nukkit.item.enchantment.Enchantment;
 import cn.nukkit.lang.TextContainer;
 import cn.nukkit.lang.TranslationContainer;
 import cn.nukkit.level.GameRule;
+import cn.nukkit.level.GameRules;
 import cn.nukkit.level.GlobalBlockPaletteInterface.StaticVersion;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
@@ -65,11 +65,7 @@ import com.google.gson.JsonElement;
 import it.unimi.dsi.fastutil.Pair;
 import it.unimi.dsi.fastutil.floats.FloatObjectPair;
 import it.unimi.dsi.fastutil.ints.*;
-import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
-import it.unimi.dsi.fastutil.longs.Long2ObjectMaps;
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.longs.LongArrayList;
-import it.unimi.dsi.fastutil.longs.LongList;
+import it.unimi.dsi.fastutil.longs.*;
 import it.unimi.dsi.fastutil.objects.ObjectIterator;
 import lombok.extern.log4j.Log4j2;
 import org.apache.commons.lang3.ArrayUtils;
@@ -78,8 +74,8 @@ import org.itxtech.synapseapi.dialogue.NPCDialoguePlayerHandler;
 import org.itxtech.synapseapi.event.player.SynapsePlayerBroadcastLevelSoundEvent;
 import org.itxtech.synapseapi.filtertext.FilterTextService;
 import org.itxtech.synapseapi.inventory.JavaItemUseRouting;
-import org.itxtech.synapseapi.inventory.PendingWindowCloseTracker;
 import org.itxtech.synapseapi.inventory.PendingWindowClose;
+import org.itxtech.synapseapi.inventory.PendingWindowCloseTracker;
 import org.itxtech.synapseapi.inventory.PendingWindowOpen;
 import org.itxtech.synapseapi.locator.LocatorTracker;
 import org.itxtech.synapseapi.multiprotocol.AbstractProtocol;
@@ -91,7 +87,6 @@ import org.itxtech.synapseapi.multiprotocol.common.clock.InitializeRegistryActio
 import org.itxtech.synapseapi.multiprotocol.common.clock.TimeMarker;
 import org.itxtech.synapseapi.multiprotocol.common.drawer.Shape;
 import org.itxtech.synapseapi.multiprotocol.common.level.DimensionDefinition;
-import org.itxtech.synapseapi.multiprotocol.protocol112.protocol.ClientCacheMissResponsePacket112;
 import org.itxtech.synapseapi.multiprotocol.protocol113.protocol.ResourcePackStackPacket113;
 import org.itxtech.synapseapi.multiprotocol.protocol116.protocol.CreativeContentPacket116;
 import org.itxtech.synapseapi.multiprotocol.protocol116100.protocol.*;
@@ -198,7 +193,7 @@ import org.itxtech.synapseapi.multiprotocol.protocol14.protocol.PlayerActionPack
 import org.itxtech.synapseapi.multiprotocol.protocol16.protocol.ResourcePackClientResponsePacket16;
 import org.itxtech.synapseapi.multiprotocol.utils.*;
 import org.itxtech.synapseapi.network.protocol.spp.PlayerLoginPacket;
-import org.itxtech.synapseapi.utils.BlobTrack;
+import org.itxtech.synapseapi.pack.LauncherPackTransfer;
 import org.itxtech.synapseapi.utils.PacketUtil;
 
 import javax.annotation.Nullable;
@@ -246,6 +241,9 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
     private Runnable pendingWindowOpenAction;
 
     private byte skinHack; // 1.19.62
+
+    @Nullable
+    private LauncherPackTransfer launcherPackTransfer; //HACK
 
     protected int clientMaxViewDistance = -1;
     private boolean chunkPublisherSent;
@@ -1388,6 +1386,13 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
         if (!this.isSynapseLogin) {
             super.handleDataPacket(packet);
+            return;
+        }
+
+        if (launcherPackTransfer != null) {
+            if (packet instanceof ResourcePackClientResponsePacket16 response && callPacketReceiveEvent(packet)) {
+                handleLauncherPackResponse(response.responseStatus);
+            }
             return;
         }
 
@@ -4615,6 +4620,70 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         super.removeAllWindows(permanent);
     }
 
+    private void handleLauncherPackResponse(byte status) {
+        LauncherPackTransfer transfer = launcherPackTransfer;
+        if (status == ResourcePackClientResponsePacket.STATUS_REFUSED) {
+            close("", "disconnectionScreen.noReason");
+            return;
+        }
+        if (!isConnected() || isClosed() || !transfer.accept(status)) {
+            return;
+        }
+        if (transfer.phase() == LauncherPackTransfer.Phase.WAITING_FOR_COMPLETION) {
+            ResourcePackStackPacket121130 stack = new ResourcePackStackPacket121130();
+            stack.mustAccept = true;
+            if (!dataPacket(stack)) {
+                close("", "disconnectionScreen.resourcePack");
+            }
+            return;
+        }
+
+        StartGamePacket121130 start = new StartGamePacket121130();
+        start.protocol = getAbstractProtocol();
+        start.netease = true;
+        start.entityUniqueId = SYNAPSE_PLAYER_ENTITY_ID;
+        start.entityRuntimeId = SYNAPSE_PLAYER_ENTITY_ID;
+        start.worldName = server.getNetwork().getName();
+        start.y = start.spawnY = 64;
+        start.gameRules = GameRules.getDefault();
+        start.playerGamemode = ADVENTURE;
+        start.worldGamemode = ADVENTURE;
+        start.isTexturePacksRequired = true;
+        if (!dataPacket(start)) {
+            close("", "disconnectionScreen.resourcePack");
+            return;
+        }
+        server.getScheduler().scheduleDelayedTask(SynapseAPI.getInstance(), this::transferForLauncherPacks, 12);
+    }
+
+    private void transferForLauncherPacks() {
+        LauncherPackTransfer transfer = launcherPackTransfer;
+        if (!isConnected() || isClosed() || loggedIn || isMainThreadInputEnabled() && !isAcceptingInputPackets() || !transfer.prepareTransfer()) {
+            return;
+        }
+        TransferPacket packet = new TransferPacket();
+        packet.address = transfer.endpoint().getHost();
+        packet.port = transfer.endpoint().getPort();
+        if (!sendLauncherPackTransfer(packet)) {
+            expireLauncherPackTransfer();
+        }
+    }
+
+    protected boolean isLauncherPackTransferEnabled() {
+        return false;
+    }
+
+    protected boolean sendLauncherPackTransfer(TransferPacket packet) {
+        return dataPacket(packet);
+    }
+
+    private void expireLauncherPackTransfer() {
+        if (isConnected() && !isClosed() && !loggedIn) {
+            launcherPackTransfer.abort();
+            close("", "disconnectionScreen.resourcePack");
+        }
+    }
+
     @Override
     protected DataPacket generateResourcePackInfoPacket() {
         if (getProtocol() >= AbstractProtocol.PROTOCOL_121_90.getProtocolStart()) {
@@ -4624,6 +4693,14 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 resourcePacket.resourcePackEntries = ArrayUtils.addAll(resourcePacket.resourcePackEntries, behaviourPacks.values().toArray(new ResourcePack[0]));
             }
             resourcePacket.mustAccept = forceResources;
+            if (isFirstTimeLogin && isNetEaseClient() && forceResources && !loggedIn && launcherPackTransfer == null && isLauncherPackTransferEnabled()) {
+                LoginChainData login = getLoginChainData();
+                launcherPackTransfer = LauncherPackTransfer.begin(getUniqueId(), getProtocol(), login.getNetEasePlatform(), login.getServerAddress(), resourcePacket.resourcePackEntries);
+                if (launcherPackTransfer != null) {
+                    resourcePacket.resourcePackEntries = new ResourcePack[0];
+                    getServer().getScheduler().scheduleDelayedTask(SynapseAPI.getInstance(), this::expireLauncherPackTransfer, Server.TPS * 15);
+                }
+            }
             return resourcePacket;
         }
         if (getProtocol() >= AbstractProtocol.PROTOCOL_121_50.getProtocolStart()) {
