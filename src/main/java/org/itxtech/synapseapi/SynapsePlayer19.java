@@ -38,6 +38,7 @@ public class SynapsePlayer19 extends SynapsePlayer18 {
 	private int pongTimeoutCount;
 	private final PendingPing pendingPing = new PendingPing();
 	private int pingTick = Integer.MIN_VALUE;
+	private int acknowledgedPingTick;
 
 	public SynapsePlayer19(SourceInterface interfaz, SynapseEntry synapseEntry, Long clientID, InetSocketAddress socketAddress) {
 		super(interfaz, synapseEntry, clientID, socketAddress);
@@ -115,6 +116,7 @@ public class SynapsePlayer19 extends SynapsePlayer18 {
 						// 只接受当前请求的首次回包，避免迟到或重复回包启动额外的往返链。
 						break;
 					}
+					acknowledgedPingTick = pingTick;
 					latencyNs = latency;
 					pongTimeoutCount = 0;
 				}
@@ -290,6 +292,15 @@ public class SynapsePlayer19 extends SynapsePlayer18 {
 	@Override
 	public void requestPing() {
 		pingNeedUpdate = true;
+	}
+
+	/**
+	 * 只认可指定 tick 之后发出且已成功匹配的探测。未开启探测或超时则退回分批发送。
+	 */
+	protected final boolean canFollowPublishedChunk(int publishedTick, int now) {
+		int elapsed = now - publishedTick;
+		return elapsed >= 2 && (!NETWORK_STACK_LATENCY_TELEMETRY
+				|| acknowledgedPingTick - publishedTick > 0 || elapsed >= PONG_TIMEOUT_TICKS);
 	}
 
 	@Override

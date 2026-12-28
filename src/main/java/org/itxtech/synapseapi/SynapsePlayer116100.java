@@ -5348,7 +5348,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         }
     }
 
-    private record ViewRefresh(int readyTick, int count) {
+    private record ViewRefresh(int publishedTick, int count) {
     }
 
     @Nullable
@@ -5359,13 +5359,13 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         if (!isSubChunkRequestAvailable() || subChunkCount == 0) {
             return;
         }
-        // 列头生效前客户端会忽略主动发送的区段。跨过一次完整的网络发送轮次，热缓存也不能同批直发。
+        // 列头生效前客户端会忽略主动发送的区段。复用现有网络往返确认，避免热缓存与列头同批直发。
         if (viewRefreshes == null) {
             viewRefreshes = new Long2ObjectLinkedOpenHashMap<>();
         }
         long key = Level.chunkHash(x, z);
         viewRefreshes.remove(key);
-        viewRefreshes.put(key, new ViewRefresh(server.getTick() + 2, subChunkCount));
+        viewRefreshes.put(key, new ViewRefresh(server.getTick(), subChunkCount));
     }
 
     private void collectViewRefreshes() {
@@ -5373,7 +5373,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         while (!viewRefreshes.isEmpty()) {
             long key = viewRefreshes.firstLongKey();
             ViewRefresh refresh = viewRefreshes.get(key);
-            if (tick - refresh.readyTick() < 0) {
+            if (!canFollowPublishedChunk(refresh.publishedTick(), tick)) {
                 return;
             }
             viewRefreshes.remove(key);
