@@ -65,9 +65,11 @@ import com.google.gson.JsonElement;
 import it.unimi.dsi.fastutil.Pair;
 import it.unimi.dsi.fastutil.floats.FloatObjectPair;
 import it.unimi.dsi.fastutil.ints.*;
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMaps;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectSortedMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongList;
 import it.unimi.dsi.fastutil.objects.ObjectIterator;
@@ -5050,6 +5052,19 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         }
     }
 
+    @Nullable
+    private IntSet takeSubChunkRequests(long key) {
+        IntSet pending = subChunkSendQueue.remove(key);
+        IntSet queued = subChunkRequestQueue.remove(key);
+        if (pending == null) {
+            return queued;
+        }
+        if (queued != null) {
+            pending.addAll(queued);
+        }
+        return pending;
+    }
+
     @Override
     public void sendSubChunks(int dimension, int x, int z, int subChunkCount, ChunkCachedData cachedData, Map<StaticVersion, byte[][]> payload, byte[] heightMapType, byte[][] heightMap) {
         @Nullable ChunkSendContext chunkContext = this.captureChunkSendContext();
@@ -5057,18 +5072,9 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             return;
         }
 
-        long chunkHash = Level.chunkHash(x, z);
-        IntSet requests = this.subChunkSendQueue.remove(chunkHash);
+        IntSet requests = takeSubChunkRequests(Level.chunkHash(x, z));
         if (requests == null) {
-            requests = this.subChunkRequestQueue.remove(chunkHash);
-            if (requests == null) {
-                return;
-            }
-        } else {
-            IntSet newRequests = this.subChunkRequestQueue.remove(chunkHash);
-            if (newRequests != null) {
-                requests.addAll(newRequests);
-            }
+            return;
         }
 
         ChunkBlobCache blobCache = cachedData.getBlobCache();
@@ -5158,18 +5164,9 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             return;
         }
 
-        long chunkHash = Level.chunkHash(x, z);
-        IntSet requests = this.subChunkSendQueue.remove(chunkHash);
+        IntSet requests = takeSubChunkRequests(Level.chunkHash(x, z));
         if (requests == null) {
-            requests = this.subChunkRequestQueue.remove(chunkHash);
-            if (requests == null) {
-                return;
-            }
-        } else {
-            IntSet newRequests = this.subChunkRequestQueue.remove(chunkHash);
-            if (newRequests != null) {
-                requests.addAll(newRequests);
-            }
+            return;
         }
 
         ChunkPacketCache packetCache = cachedData.getPacketCache();
@@ -5295,18 +5292,9 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             return;
         }
 
-        long chunkHash = Level.chunkHash(x, z);
-        IntSet requests = this.subChunkSendQueue.remove(chunkHash);
+        IntSet requests = takeSubChunkRequests(Level.chunkHash(x, z));
         if (requests == null) {
-            requests = this.subChunkRequestQueue.remove(chunkHash);
-            if (requests == null) {
-                return;
-            }
-        } else {
-            IntSet newRequests = this.subChunkRequestQueue.remove(chunkHash);
-            if (newRequests != null) {
-                requests.addAll(newRequests);
-            }
+            return;
         }
 
         IntIterator iter = requests.iterator();
@@ -5328,6 +5316,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
     @Override
     protected void clearSubChunkQueues() {
+        viewRefreshes = null;
         this.clearSubChunkQueue(this.subChunkSendQueue);
         this.clearSubChunkQueue(this.subChunkRequestQueue);
     }
@@ -5359,9 +5348,51 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         }
     }
 
+    private record ViewRefresh(int readyTick, int count) {
+    }
+
+    @Nullable
+    private Long2ObjectSortedMap<ViewRefresh> viewRefreshes;
+
+    @Override
+    protected void onChunkViewRefresh(int x, int z, int subChunkCount) {
+        if (!isSubChunkRequestAvailable() || subChunkCount == 0) {
+            return;
+        }
+        // 列头生效前客户端会忽略主动发送的区段。跨过一次完整的网络发送轮次，热缓存也不能同批直发。
+        if (viewRefreshes == null) {
+            viewRefreshes = new Long2ObjectLinkedOpenHashMap<>();
+        }
+        long key = Level.chunkHash(x, z);
+        viewRefreshes.remove(key);
+        viewRefreshes.put(key, new ViewRefresh(server.getTick() + 2, subChunkCount));
+    }
+
+    private void collectViewRefreshes() {
+        int tick = server.getTick();
+        while (!viewRefreshes.isEmpty()) {
+            long key = viewRefreshes.firstLongKey();
+            ViewRefresh refresh = viewRefreshes.get(key);
+            if (tick - refresh.readyTick() < 0) {
+                return;
+            }
+            viewRefreshes.remove(key);
+            if (!usedChunks.get(key) || isChunkViewRefreshPending(key)) {
+                continue;
+            }
+            // 合并真实请求与补发，由原有队列统一去重、限速并选取最新视图。
+            IntSet requests = subChunkRequestQueue.computeIfAbsent(key, ignored -> new IntOpenHashSet(refresh.count()));
+            int minY = level.getHeightRange().getMinChunkY();
+            for (int i = 0; i < refresh.count(); i++) {
+                requests.add(minY + i);
+            }
+        }
+        viewRefreshes = null;
+    }
+
     @Override
     protected boolean hasSubChunkRequest() {
-        return !this.subChunkRequestQueue.isEmpty();
+        return viewRefreshes != null || !this.subChunkRequestQueue.isEmpty();
     }
 
     /**
@@ -5373,7 +5404,13 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
     @Override
     protected void processSubChunkRequest() {
-        if (!this.connected || this.subChunkRequestQueue.isEmpty()) {
+        if (!connected) {
+            return;
+        }
+        if (viewRefreshes != null) {
+            collectViewRefreshes();
+        }
+        if (subChunkRequestQueue.isEmpty()) {
             return;
         }
         int budget = Math.max(1, this.getSubChunksPerTick());
@@ -5547,7 +5584,11 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
     @Override
     protected boolean switchLevel(Level targetLevel) {
         this.resetChunkPublisherUpdateCache();
-        return super.switchLevel(targetLevel);
+        boolean switched = super.switchLevel(targetLevel);
+        if (switched) {
+            viewRefreshes = null;
+        }
+        return switched;
     }
 
     @Override
