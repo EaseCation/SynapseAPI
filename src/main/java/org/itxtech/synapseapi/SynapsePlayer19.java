@@ -295,12 +295,12 @@ public class SynapsePlayer19 extends SynapsePlayer18 {
 	}
 
 	/**
-	 * 只认可指定 tick 之后发出且已成功匹配的探测。未开启探测或超时则退回分批发送。
+	 * 等待列头之后发出的探测。超时由已有探测逻辑重试，不能把超时当作确认。
 	 */
 	protected final boolean canFollowPublishedChunk(int publishedTick, int now) {
 		int elapsed = now - publishedTick;
 		return elapsed >= 2 && (!NETWORK_STACK_LATENCY_TELEMETRY
-				|| acknowledgedPingTick - publishedTick > 0 || elapsed >= PONG_TIMEOUT_TICKS);
+				|| acknowledgedPingTick - publishedTick > 0);
 	}
 
 	@Override

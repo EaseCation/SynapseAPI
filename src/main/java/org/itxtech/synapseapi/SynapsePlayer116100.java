@@ -3030,7 +3030,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
                 int oldRadius = this.chunkRadius;
                 // 玩家已登录后主动改变视距时触发事件
-                PlayerChunkRadiusRequestEvent event = new PlayerChunkRadiusRequestEvent(this, this.chunkRadius, requestedRadius);
+                PlayerChunkRadiusRequestEvent event = new PlayerChunkRadiusRequestEvent(this, this.chunkRadius, this.viewDistance, requestedRadius);
                 this.server.getPluginManager().callEvent(event);
 
                 if (event.isCancelled()) {
@@ -5053,16 +5053,34 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
     }
 
     @Nullable
-    private IntSet takeSubChunkRequests(long key) {
-        IntSet pending = subChunkSendQueue.remove(key);
+    private IntSet takeSubChunkRequests(long key, boolean success) {
+        IntSet requests = subChunkSendQueue.remove(key);
         IntSet queued = subChunkRequestQueue.remove(key);
-        if (pending == null) {
-            return queued;
+        if (requests == null) {
+            requests = queued;
+        } else if (queued != null) {
+            requests.addAll(queued);
         }
-        if (queued != null) {
-            pending.addAll(queued);
+        // 补发到成功回调时才展开。失效、失败和切服时只能给真实请求发失败响应。
+        ViewRefresh refresh = viewRefreshes == null ? null : viewRefreshes.get(key);
+        if (refresh != null && refresh.inFlight) {
+            if (!success && !refresh.retried && usedChunks.get(key)) {
+                refresh.inFlight = false;
+                refresh.retried = true;
+            } else {
+                supersedeChunkView(key);
+                if (success && usedChunks.get(key) && !isChunkViewRefreshPending(key)) {
+                    if (requests == null) {
+                        requests = new IntOpenHashSet(refresh.count);
+                    }
+                    int minY = level.getHeightRange().getMinChunkY();
+                    for (int i = 0; i < refresh.count; i++) {
+                        requests.add(minY + i);
+                    }
+                }
+            }
         }
-        return pending;
+        return requests == null || requests.isEmpty() ? null : requests;
     }
 
     @Override
@@ -5072,7 +5090,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             return;
         }
 
-        IntSet requests = takeSubChunkRequests(Level.chunkHash(x, z));
+        IntSet requests = takeSubChunkRequests(Level.chunkHash(x, z), true);
         if (requests == null) {
             return;
         }
@@ -5164,7 +5182,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             return;
         }
 
-        IntSet requests = takeSubChunkRequests(Level.chunkHash(x, z));
+        IntSet requests = takeSubChunkRequests(Level.chunkHash(x, z), true);
         if (requests == null) {
             return;
         }
@@ -5292,7 +5310,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             return;
         }
 
-        IntSet requests = takeSubChunkRequests(Level.chunkHash(x, z));
+        IntSet requests = takeSubChunkRequests(Level.chunkHash(x, z), false);
         if (requests == null) {
             return;
         }
@@ -5306,7 +5324,8 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             pk.subChunkX = x;
             pk.subChunkY = y;
             pk.subChunkZ = z;
-            pk.requestResult = SubChunkPacket.REQUEST_RESULT_NO_SUCH_CHUNK;
+            pk.requestResult = getLoaderId() <= 0 ? SubChunkPacket.REQUEST_RESULT_PLAYER_NOT_FOUND
+                    : SubChunkPacket.REQUEST_RESULT_NO_SUCH_CHUNK;
             this.dataPacket(pk);
             if (chunkContext != null && !chunkContext.isCurrent(this)) return;
 
@@ -5348,18 +5367,49 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         }
     }
 
-    private record ViewRefresh(int publishedTick, int count) {
+    private static final class ViewRefresh {
+        final int publishedTick;
+        final int count;
+        boolean inFlight;
+        boolean retried;
+
+        ViewRefresh(int publishedTick, int count) {
+            this.publishedTick = publishedTick;
+            this.count = count;
+        }
     }
 
     @Nullable
     private Long2ObjectSortedMap<ViewRefresh> viewRefreshes;
 
     @Override
+    protected void onChunkStreamReset() {
+        // 旧世界的回调按流代次丢弃，不向新维度回复失败包。
+        viewRefreshes = null;
+        subChunkRequestQueue.clear();
+        subChunkSendQueue.clear();
+    }
+
+    @Override
+    protected boolean hasUnconfirmedView(long key) {
+        return viewRefreshes != null && viewRefreshes.containsKey(key);
+    }
+
+    @Override
+    protected void supersedeChunkView(long key) {
+        if (viewRefreshes != null) {
+            viewRefreshes.remove(key);
+            if (viewRefreshes.isEmpty()) {
+                viewRefreshes = null;
+            }
+        }
+    }
+
+    @Override
     protected void onChunkViewRefresh(int x, int z, int subChunkCount) {
         if (!isSubChunkRequestAvailable() || subChunkCount == 0) {
             return;
         }
-        // 列头生效前客户端会忽略主动发送的区段。复用现有网络往返确认，避免热缓存与列头同批直发。
         if (viewRefreshes == null) {
             viewRefreshes = new Long2ObjectLinkedOpenHashMap<>();
         }
@@ -5368,26 +5418,18 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         viewRefreshes.put(key, new ViewRefresh(server.getTick(), subChunkCount));
     }
 
-    private void collectViewRefreshes() {
-        int tick = server.getTick();
-        while (!viewRefreshes.isEmpty()) {
-            long key = viewRefreshes.firstLongKey();
-            ViewRefresh refresh = viewRefreshes.get(key);
-            if (!canFollowPublishedChunk(refresh.publishedTick(), tick)) {
-                return;
+    // 只取剩余预算允许的列。高延迟下即便一次确认了整个视距，也不会一次分配全部区段。
+    private void appendReadyRefreshes(LongList indexes, int budget, int tick) {
+        for (Long2ObjectMap.Entry<ViewRefresh> entry : Long2ObjectMaps.fastIterable(viewRefreshes)) {
+            ViewRefresh refresh = entry.getValue();
+            if (indexes.size() >= budget || !canFollowPublishedChunk(refresh.publishedTick, tick)) {
+                break;
             }
-            viewRefreshes.remove(key);
-            if (!usedChunks.get(key) || isChunkViewRefreshPending(key)) {
-                continue;
-            }
-            // 合并真实请求与补发，由原有队列统一去重、限速并选取最新视图。
-            IntSet requests = subChunkRequestQueue.computeIfAbsent(key, ignored -> new IntOpenHashSet(refresh.count()));
-            int minY = level.getHeightRange().getMinChunkY();
-            for (int i = 0; i < refresh.count(); i++) {
-                requests.add(minY + i);
+            long index = entry.getLongKey();
+            if (!refresh.inFlight && !subChunkRequestQueue.containsKey(index) && !subChunkSendQueue.containsKey(index)) {
+                indexes.add(index);
             }
         }
-        viewRefreshes = null;
     }
 
     @Override
@@ -5404,80 +5446,44 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
     @Override
     protected void processSubChunkRequest() {
-        if (!connected) {
+        if (!connected || !hasSubChunkRequest()) {
             return;
         }
-        if (viewRefreshes != null) {
-            collectViewRefreshes();
+        int budget = Math.max(1, getSubChunksPerTick());
+        int epoch = getChunkStreamEpoch();
+        int tick = server.getTick();
+        LongList indexes = new LongArrayList(subChunkRequestQueue.keySet());
+        indexes.unstableSort(chunkComparator.snapshot());
+        if (viewRefreshes != null && indexes.size() < budget) {
+            appendReadyRefreshes(indexes, budget, tick);
         }
-        if (subChunkRequestQueue.isEmpty()) {
-            return;
-        }
-        int budget = Math.max(1, this.getSubChunksPerTick());
-        int count = 0;
-
-        LongList indexes = new LongArrayList(this.subChunkRequestQueue.keySet());
-        indexes.unstableSort(this.chunkComparator.snapshot());
-
-        for (int i = 0, len = indexes.size(); i < len; i++) {
-            if (!this.connected || count >= budget) {
-                break;
-            }
+        for (int i = 0; i < indexes.size() && i < budget && connected && epoch == getChunkStreamEpoch(); i++) {
             long index = indexes.getLong(i);
-            IntSet newRequests = this.subChunkRequestQueue.remove(index);
-            if (newRequests == null || newRequests.isEmpty()) {
+            IntSet requests = subChunkRequestQueue.remove(index);
+            ViewRefresh refresh = viewRefreshes == null ? null : viewRefreshes.get(index);
+            if (refresh != null && !refresh.inFlight && canFollowPublishedChunk(refresh.publishedTick, tick)) {
+                if (!usedChunks.get(index) || isChunkViewRefreshPending(index)) {
+                    supersedeChunkView(index);
+                } else {
+                    refresh.inFlight = true;
+                    if (requests == null) {
+                        requests = new IntOpenHashSet(1);
+                    }
+                }
+            }
+            if (requests == null) {
                 continue;
             }
-            int chunkX = Level.getHashX(index);
-            int chunkZ = Level.getHashZ(index);
-
-            // 先并入 subChunkSendQueue 再调用 requestSubChunks，以支持 Level 同 tick 缓存直发同步回调 sendSubChunks。
-            IntSet existing = this.subChunkSendQueue.get(index);
-            IntSet addedOnly = null;
-            if (existing == null) {
-                this.subChunkSendQueue.put(index, newRequests);
-            } else {
-                addedOnly = new IntOpenHashSet();
-                IntIterator addIter = newRequests.iterator();
-                while (addIter.hasNext()) {
-                    int y = addIter.nextInt();
-                    if (existing.add(y)) {
-                        addedOnly.add(y);
-                    }
-                }
+            // 直发命中也会同步结算，先登记等待者。新到的真实请求与同列在途任务共享结果。
+            IntSet existing = subChunkSendQueue.putIfAbsent(index, requests);
+            if (existing != null) {
+                existing.addAll(requests);
+                continue;
             }
-
-            if (this.level != null && this.level.requestSubChunks(chunkX, chunkZ, this, getDummyDimension())) {
-                ++count;
-            } else {
-                if (existing == null) {
-                    this.subChunkSendQueue.remove(index);
-                } else if (addedOnly != null && !addedOnly.isEmpty()) {
-                    existing.removeAll(addedOnly);
-                    if (existing.isEmpty()) {
-                        this.subChunkSendQueue.remove(index);
-                    }
-                }
-                boolean playerNotFound = this.getLoaderId() <= 0;
-
-                IntIterator yIter = newRequests.iterator();
-                while (yIter.hasNext()) {
-                    int chunkY = yIter.nextInt();
-
-                    SubChunkPacket pk = this.createSubChunkPacket();
-                    pk.dimension = this.getDummyDimension();  // Level.DIMENSION_OVERWORLD;
-                    pk.subChunkX = chunkX;
-                    pk.subChunkY = chunkY;
-                    pk.subChunkZ = chunkZ;
-                    if (playerNotFound) {
-                        pk.requestResult = SubChunkPacket.REQUEST_RESULT_PLAYER_NOT_FOUND;
-                    } else {
-                        pk.requestResult = SubChunkPacket.REQUEST_RESULT_NO_SUCH_CHUNK;
-                    }
-                    this.dataPacket(pk);
-
-                    yIter.remove();
-                }
+            int x = Level.getHashX(index);
+            int z = Level.getHashZ(index);
+            if (level == null || !level.requestSubChunks(x, z, this, getDummyDimension())) {
+                onSubChunkRequestFail(getDummyDimension(), x, z);
             }
         }
     }
@@ -5584,11 +5590,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
     @Override
     protected boolean switchLevel(Level targetLevel) {
         this.resetChunkPublisherUpdateCache();
-        boolean switched = super.switchLevel(targetLevel);
-        if (switched) {
-            viewRefreshes = null;
-        }
-        return switched;
+        return super.switchLevel(targetLevel);
     }
 
     @Override
