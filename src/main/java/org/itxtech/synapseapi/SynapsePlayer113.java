@@ -21,7 +21,6 @@ import cn.nukkit.event.player.PlayerInteractEvent;
 import cn.nukkit.event.player.PlayerKickEvent;
 import cn.nukkit.event.player.PlayerMouseOverEntityEvent;
 import cn.nukkit.inventory.InventoryHolder;
-import cn.nukkit.inventory.transaction.CraftingTransaction;
 import cn.nukkit.inventory.transaction.InventoryTransaction;
 import cn.nukkit.inventory.transaction.RepairItemTransaction;
 import cn.nukkit.inventory.transaction.action.InventoryAction;
@@ -255,23 +254,7 @@ public class SynapsePlayer113 extends SynapsePlayer112 {
 				}
 
 				if (transactionPacket.isCraftingPart) {
-					if (this.craftingTransaction == null) {
-						this.craftingTransaction = new CraftingTransaction(this, actions);
-					} else {
-						for (InventoryAction action : actions) {
-							this.craftingTransaction.addAction(action);
-						}
-					}
-
-					if (this.craftingTransaction.getPrimaryOutput() != null && this.craftingTransaction.canExecute()) {
-						//we get the actions for this in several packets, so we can't execute it until we get the result
-
-						this.craftingTransaction.execute();
-						this.craftingTransaction = null;
-						break;
-					}
-
-					if ((craftingType >> 3) == 0 || craftingType == CRAFTING_STONECUTTER) {
+					if (this.handleLegacyCraftingPart(actions)) {
 						break;
 					}
 				} else if (transactionPacket.isRepairItemPart) {
@@ -294,16 +277,9 @@ public class SynapsePlayer113 extends SynapsePlayer112 {
 				}
 
 				if (this.craftingTransaction != null) {
-					if (CraftingTransaction.checkForCraftingPart(actions)) {
-						for (InventoryAction action : actions) {
-							craftingTransaction.addAction(action);
-						}
+					if (this.handlePendingCraftingContinuation(transactionPacket.transactionType, actions)) {
 						return;
 					}
-//					else {
-//						this.server.getLogger().debug("Got unexpected normal inventory action with incomplete crafting transaction from " + this.getName() + ", refusing to execute crafting");
-//						this.craftingTransaction = null;
-//					}
 				} else if (this.repairItemTransaction != null) {
 					if (RepairItemTransaction.checkForRepairItemPart(actions)) {
 						for (InventoryAction action : actions) {

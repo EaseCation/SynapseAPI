@@ -15,6 +15,12 @@ import cn.nukkit.event.server.DataPacketReceiveEvent;
 import cn.nukkit.event.server.DataPacketSendEvent;
 import cn.nukkit.inventory.ItemUseHand;
 import cn.nukkit.inventory.InventorySlotReference;
+import cn.nukkit.inventory.PlayerInventory;
+import cn.nukkit.inventory.PlayerUIInventory;
+import cn.nukkit.inventory.transaction.CraftingTransaction;
+import cn.nukkit.inventory.transaction.action.CraftingTakeResultAction;
+import cn.nukkit.inventory.transaction.action.CraftingTransferMaterialAction;
+import cn.nukkit.inventory.transaction.action.InventoryAction;
 import cn.nukkit.network.protocol.types.ContainerIds;
 import cn.nukkit.item.Item;
 import cn.nukkit.item.Items;
@@ -22,6 +28,7 @@ import cn.nukkit.item.ItemMap;
 import cn.nukkit.level.*;
 import cn.nukkit.math.AxisAlignedBB;
 import cn.nukkit.math.BlockFace;
+import cn.nukkit.math.Mth;
 import cn.nukkit.math.NukkitMath;
 import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.math.Vector3;
@@ -203,6 +210,124 @@ public class SynapsePlayer extends Player {
         this.craftingTransaction = null;
     }
 
+    protected void resyncOwnInventoriesForCrafting() {
+        PlayerInventory inventory = this.getInventory();
+        if (inventory != null) {
+            inventory.sendContents(this);
+        }
+        PlayerUIInventory uiInventory = this.getUIInventory();
+        if (uiInventory != null) {
+            uiInventory.sendContents(this);
+        }
+    }
+
+    private static boolean containsCraftingOnlyAction(List<InventoryAction> actions) {
+        for (InventoryAction action : actions) {
+            if (action instanceof CraftingTakeResultAction || action instanceof CraftingTransferMaterialAction) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasConflictingPrimaryOutput(Item existingPrimaryOutput, List<InventoryAction> actions) {
+        for (InventoryAction action : actions) {
+            if (action instanceof CraftingTakeResultAction && !existingPrimaryOutput.equals(action.getSourceItem())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 统一处理旧版非权威库存的合成分片包（{@code isCraftingPart == true}）。
+     * 返回 {@code true} 表示当前包已被消费或拦截，调用方应直接 {@code break}；
+     * 返回 {@code false} 表示不属于 {@link CraftingTransaction}（如制图台/织布机），继续走普通背包事务。
+     */
+    protected boolean handleLegacyCraftingPart(List<InventoryAction> actions) {
+        boolean usesCraftingTransaction = (this.craftingType >> 3) == 0 || this.craftingType == CRAFTING_STONECUTTER;
+        if (!usesCraftingTransaction) {
+            if (containsCraftingOnlyAction(actions)) {
+                this.craftingTransaction = null;
+                this.resyncOwnInventoriesForCrafting();
+                return true;
+            }
+            this.craftingTransaction = null;
+            return false;
+        }
+
+        if (actions.isEmpty()) {
+            return true;
+        }
+
+        try {
+            if (this.craftingTransaction != null) {
+                Item existingPrimaryOutput = this.craftingTransaction.getPrimaryOutput();
+                if (existingPrimaryOutput != null && hasConflictingPrimaryOutput(existingPrimaryOutput, actions)) {
+                    this.craftingTransaction = null;
+                    this.resyncOwnInventoriesForCrafting();
+                }
+            }
+
+            if (this.craftingTransaction == null) {
+                this.craftingTransaction = new CraftingTransaction(this, actions);
+            } else {
+                for (InventoryAction action : actions) {
+                    this.craftingTransaction.addAction(action);
+                }
+            }
+
+            if (this.craftingTransaction.getPrimaryOutput() != null) {
+                if (this.craftingTransaction.canExecute()) {
+                    // we get the actions for this in several packets, so we can't execute it until we get the result
+                    this.craftingTransaction.execute();
+                    this.craftingTransaction = null;
+                } else if ((this.craftingType >> 3) == 0) {
+                    // 普通 2x2 / 3x3 合成收到主成品分片但无法执行时立即作废并回同步，避免残留并引发后续 setPrimaryOutput 冲突。
+                    // 切石机（CRAFTING_STONECUTTER）会先发结果 -5 再发 UI 50 与原料 -5，保留跨包等待。
+                    this.craftingTransaction = null;
+                    this.resyncOwnInventoriesForCrafting();
+                }
+            }
+        } catch (Exception e) {
+            this.getServer().getLogger().logException(e);
+            this.craftingTransaction = null;
+            this.resyncOwnInventoriesForCrafting();
+        }
+        return true;
+    }
+
+    /**
+     * 统一处理非 {@code isCraftingPart} 包到达时的待定多包合成续接与残留清理。
+     * 返回 {@code true} 表示当前包属于 UI 50 合成输出续接并已消费，调用方应直接返回；
+     * 返回 {@code false} 表示已作废残留合成事务（不关窗），调用方继续按普通事务处理当前包。
+     */
+    protected boolean handlePendingCraftingContinuation(int transactionType, List<InventoryAction> actions) {
+        if (this.craftingTransaction == null) {
+            return false;
+        }
+        if (CraftingTransaction.checkForCraftingPart(actions)) {
+            try {
+                for (InventoryAction action : actions) {
+                    this.craftingTransaction.addAction(action);
+                }
+                if (this.craftingTransaction.getPrimaryOutput() != null && this.craftingTransaction.canExecute()) {
+                    this.craftingTransaction.execute();
+                    this.craftingTransaction = null;
+                }
+            } catch (Exception e) {
+                this.getServer().getLogger().logException(e);
+                this.craftingTransaction = null;
+                this.resyncOwnInventoriesForCrafting();
+            }
+            return true;
+        }
+        if (transactionType == InventoryTransactionPacket.TYPE_NORMAL) {
+            this.craftingTransaction = null;
+        }
+        return false;
+    }
+
     /**
      * 收到客户端关窗包（包括按 ESC 关闭自身背包，窗口 0）时，作废未执行的多包合成。
      * 合成分片总在关窗之前按序到达，关窗后不可能再续上；关闭自身背包不经过合成格重置，
@@ -215,8 +340,7 @@ public class SynapsePlayer extends Player {
             return;
         }
         this.craftingTransaction = null;
-        this.getInventory().sendContents(this);
-        this.getUIInventory().sendContents(this);
+        this.resyncOwnInventoriesForCrafting();
     }
 
     @Override
@@ -569,7 +693,7 @@ public class SynapsePlayer extends Player {
             }
         }
 
-        CompoundTag nbt = offlinePlayerData != null ? offlinePlayerData : this.server.getOfflinePlayerData(this.username);
+        CompoundTag nbt = resolveLoginPlayerData();
         if (nbt == null) {
             this.close("", "disconnectionScreen.worldCorruption");
 
@@ -638,7 +762,7 @@ public class SynapsePlayer extends Player {
 
         nbt.putLong("lastPlayed", System.currentTimeMillis() / 1000);
 
-        if (this.server.getAutoSave()) {
+        if (this.server.getAutoSave() && shouldPersistPlayerData()) {
             this.server.saveOfflinePlayerData(this.username, nbt, true);
         }
 
@@ -646,7 +770,9 @@ public class SynapsePlayer extends Player {
         this.server.onPlayerLogin(this);
         ListTag<DoubleTag> posList = nbt.getList("Pos", DoubleTag.class);
 
-        super.init(this.level.getChunk((int) posList.get(0).data >> 4, (int) posList.get(2).data >> 4, true), nbt);
+        int chunkX = Mth.floor(posList.get(0).data) >> 4;
+        int chunkZ = Mth.floor(posList.get(2).data) >> 4;
+        super.init(this.level.getChunk(chunkX, chunkZ, true), nbt);
 
         if (!this.namedTag.contains("foodLevel")) {
             this.namedTag.putInt("foodLevel", 20);
@@ -1178,8 +1304,8 @@ public class SynapsePlayer extends Player {
     protected boolean checkTeleportPosition() {
         if (this.teleportPosition != null) {
 
-            int chunkX = (int) this.teleportPosition.x >> 4;
-            int chunkZ = (int) this.teleportPosition.z >> 4;
+            int chunkX = Mth.floor(this.teleportPosition.x) >> 4;
+            int chunkZ = Mth.floor(this.teleportPosition.z) >> 4;
 
             long centerChunkIndex = Level.chunkHash(chunkX, chunkZ);
             if (!this.usedChunks.get(centerChunkIndex)) {
@@ -1191,9 +1317,15 @@ public class SynapsePlayer extends Player {
                 this.teleportChunkLoaded = false;
             }
 
-            for (int X = -1; X <= 1; ++X) {
-                for (int Z = -1; Z <= 1; ++Z) {
-                    long index = Level.chunkHash(chunkX + X, chunkZ + Z);
+            for (int dx = -1; dx <= 1; ++dx) {
+                for (int dz = -1; dz <= 1; ++dz) {
+                    int targetChunkX = chunkX + dx;
+                    int targetChunkZ = chunkZ + dz;
+                    // 与 Player.orderChunks() 过滤条件保持一致：中心块必检，周边块仅等待获准发送的区块。
+                    if ((dx != 0 || dz != 0) && !this.shouldSendChunk(targetChunkX, targetChunkZ)) {
+                        continue;
+                    }
+                    long index = Level.chunkHash(targetChunkX, targetChunkZ);
                     if (!this.usedChunks.get(index)) {
                         return false;
                     }

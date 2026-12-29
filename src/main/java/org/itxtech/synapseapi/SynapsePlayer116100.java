@@ -1,6 +1,5 @@
 package org.itxtech.synapseapi;
 
-import cn.nukkit.inventory.InventorySlotReference;
 import cn.nukkit.AdventureSettings;
 import cn.nukkit.AdventureSettings.Type;
 import cn.nukkit.Player;
@@ -26,7 +25,6 @@ import cn.nukkit.event.player.*;
 import cn.nukkit.form.window.FormWindow;
 import cn.nukkit.form.window.FormWindowCustom;
 import cn.nukkit.inventory.*;
-import cn.nukkit.inventory.transaction.CraftingTransaction;
 import cn.nukkit.inventory.transaction.EnchantTransaction;
 import cn.nukkit.inventory.transaction.InventoryTransaction;
 import cn.nukkit.inventory.transaction.RepairItemTransaction;
@@ -44,6 +42,7 @@ import cn.nukkit.item.enchantment.Enchantment;
 import cn.nukkit.lang.TextContainer;
 import cn.nukkit.lang.TranslationContainer;
 import cn.nukkit.level.GameRule;
+import cn.nukkit.level.GameRules;
 import cn.nukkit.level.GlobalBlockPaletteInterface.StaticVersion;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
@@ -66,9 +65,7 @@ import com.google.gson.JsonElement;
 import it.unimi.dsi.fastutil.Pair;
 import it.unimi.dsi.fastutil.floats.FloatObjectPair;
 import it.unimi.dsi.fastutil.ints.*;
-import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
-import it.unimi.dsi.fastutil.longs.Long2ObjectMaps;
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.*;
 import it.unimi.dsi.fastutil.objects.ObjectIterator;
 import lombok.extern.log4j.Log4j2;
 import org.apache.commons.lang3.ArrayUtils;
@@ -77,8 +74,8 @@ import org.itxtech.synapseapi.dialogue.NPCDialoguePlayerHandler;
 import org.itxtech.synapseapi.event.player.SynapsePlayerBroadcastLevelSoundEvent;
 import org.itxtech.synapseapi.filtertext.FilterTextService;
 import org.itxtech.synapseapi.inventory.JavaItemUseRouting;
-import org.itxtech.synapseapi.inventory.PendingWindowCloseTracker;
 import org.itxtech.synapseapi.inventory.PendingWindowClose;
+import org.itxtech.synapseapi.inventory.PendingWindowCloseTracker;
 import org.itxtech.synapseapi.inventory.PendingWindowOpen;
 import org.itxtech.synapseapi.locator.LocatorTracker;
 import org.itxtech.synapseapi.multiprotocol.AbstractProtocol;
@@ -90,7 +87,6 @@ import org.itxtech.synapseapi.multiprotocol.common.clock.InitializeRegistryActio
 import org.itxtech.synapseapi.multiprotocol.common.clock.TimeMarker;
 import org.itxtech.synapseapi.multiprotocol.common.drawer.Shape;
 import org.itxtech.synapseapi.multiprotocol.common.level.DimensionDefinition;
-import org.itxtech.synapseapi.multiprotocol.protocol112.protocol.ClientCacheMissResponsePacket112;
 import org.itxtech.synapseapi.multiprotocol.protocol113.protocol.ResourcePackStackPacket113;
 import org.itxtech.synapseapi.multiprotocol.protocol116.protocol.CreativeContentPacket116;
 import org.itxtech.synapseapi.multiprotocol.protocol116100.protocol.*;
@@ -197,7 +193,7 @@ import org.itxtech.synapseapi.multiprotocol.protocol14.protocol.PlayerActionPack
 import org.itxtech.synapseapi.multiprotocol.protocol16.protocol.ResourcePackClientResponsePacket16;
 import org.itxtech.synapseapi.multiprotocol.utils.*;
 import org.itxtech.synapseapi.network.protocol.spp.PlayerLoginPacket;
-import org.itxtech.synapseapi.utils.BlobTrack;
+import org.itxtech.synapseapi.pack.LauncherPackTransfer;
 import org.itxtech.synapseapi.utils.PacketUtil;
 
 import javax.annotation.Nullable;
@@ -232,8 +228,8 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             0, // no layers - client will treat this as all-air
     };
 
-    protected final Long2ObjectMap<IntSet> subChunkRequestQueue = new Long2ObjectOpenHashMap<>();
-    protected final Long2ObjectMap<IntSet> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
+    protected Long2ObjectMap<IntSet> subChunkRequestQueue = new Long2ObjectOpenHashMap<>();
+    protected Long2ObjectMap<IntSet> subChunkSendQueue = new Long2ObjectOpenHashMap<>();
 
     public NPCDialoguePlayerHandler npcDialoguePlayerHandler;
 
@@ -246,7 +242,17 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
     private byte skinHack; // 1.19.62
 
+    @Nullable
+    private LauncherPackTransfer launcherPackTransfer; //HACK
+
     protected int clientMaxViewDistance = -1;
+    private boolean chunkPublisherSent;
+    private int lastChunkPublisherChunkX;
+    private int lastChunkPublisherChunkZ;
+    private int lastChunkPublisherRadius;
+    private int lastChunkPublisherDimension;
+    @Nullable
+    private Level lastChunkPublisherLevel;
 
     protected boolean allowAimAssist;
     protected String aimAssistPresetId = "";
@@ -1380,6 +1386,13 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
         if (!this.isSynapseLogin) {
             super.handleDataPacket(packet);
+            return;
+        }
+
+        if (launcherPackTransfer != null) {
+            if (packet instanceof ResourcePackClientResponsePacket16 response && callPacketReceiveEvent(packet)) {
+                handleLauncherPackResponse(response.responseStatus);
+            }
             return;
         }
 
@@ -3018,6 +3031,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 this.clientMaxViewDistance = Math.max(this.viewDistance, Mth.clamp(requestChunkRadiusPacket.maxRadius, 4, 96));
                 int requestedRadius = Math.min(this.viewDistance, this.getMaxViewDistance());
 
+                int oldRadius = this.chunkRadius;
                 // 玩家已登录后主动改变视距时触发事件
                 PlayerChunkRadiusRequestEvent event = new PlayerChunkRadiusRequestEvent(this, this.chunkRadius, requestedRadius);
                 this.server.getPluginManager().callEvent(event);
@@ -3033,6 +3047,10 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                     ChunkRadiusUpdatedPacket chunkRadiusUpdatePacket = new ChunkRadiusUpdatedPacket();
                     chunkRadiusUpdatePacket.radius = this.chunkRadius;
                     this.dataPacket(chunkRadiusUpdatePacket);
+                    if (this.chunkRadius != oldRadius) {
+                        this.noticeChunkPublisherUpdate();
+                        this.requestChunkOrder();
+                    }
                 }
 
                 break;
@@ -3578,34 +3596,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                     break;
                 }
                 ClientCacheBlobStatusPacket12630 pk = (ClientCacheBlobStatusPacket12630) packet;
-
-                ClientCacheMissResponsePacket112 responsePk = new ClientCacheMissResponsePacket112();
-                for (long id : pk.missSet) {
-                    BlobTrack track = clientCacheTrack.get(id);
-                    if (track != null) {
-                        responsePk.blobs.put(id, track.getBlob());
-                        clientChunkLoadCount += track.refCnt();
-                        clientCacheTrack.remove(id);
-                    }
-
-                    if (id == teleportChunkBlobHash) {
-                        teleportChunkLoaded = true;
-                    }
-                }
-                dataPacket(responsePk);
-
-                for (long id : pk.hitSet) {
-                    BlobTrack track = clientCacheTrack.remove(id);
-                    if (track != null) {
-                        clientChunkLoadCount += track.refCnt();
-                    }
-
-                    if (id == teleportChunkBlobHash) {
-                        teleportChunkLoaded = true;
-                    }
-                }
-
-                sendQueuedChunk = true;
+                this.handleClientCacheBlobStatus(pk.missSet, pk.hitSet, true);
                 break;
             case ProtocolInfo.PLAYER_TOGGLE_CRAFTER_SLOT_REQUEST_PACKET:
                 if (!callPacketReceiveEvent(packet)) break;
@@ -3694,30 +3685,8 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 }
 
                 if (transactionPacket.isCraftingPart) {
-                    try {
-                        if (this.craftingTransaction == null) {
-                            this.craftingTransaction = new CraftingTransaction(this, actions);
-                        } else {
-                            for (InventoryAction action : actions) {
-                                this.craftingTransaction.addAction(action);
-                            }
-                        }
-
-                        if (this.craftingTransaction.getPrimaryOutput() != null && this.craftingTransaction.canExecute()) {
-                            //we get the actions for this in several packets, so we can't execute it until we get the result
-
-                            this.craftingTransaction.execute();
-                            this.craftingTransaction = null;
-                            break;
-                        }
-
-                        if ((craftingType >> 3) == 0 || craftingType == CRAFTING_STONECUTTER) {
-                            break;
-                        }
-                    } catch (Exception e) {
-                        this.getServer().getLogger().logException(e);
-                        this.craftingTransaction = null;
-                        this.getUIInventory().sendContents(this);
+                    if (this.handleLegacyCraftingPart(actions)) {
+                        break;
                     }
                 } else if (transactionPacket.isEnchantingPart) {
                     if (this.enchantTransaction == null) {
@@ -3753,18 +3722,9 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 }
 
                 if (this.craftingTransaction != null) {
-                    if (CraftingTransaction.checkForCraftingPart(actions)) {
-                        for (InventoryAction action : actions) {
-                            craftingTransaction.addAction(action);
-                        }
+                    if (this.handlePendingCraftingContinuation(transactionPacket.transactionType, actions)) {
                         return;
                     }
-//					else {
-//						this.server.getLogger().debug("Got unexpected normal inventory action with incomplete crafting transaction from " + this.getName() + ", refusing to execute crafting");
-//						this.removeAllWindows(false);
-//						this.sendAllInventories();
-//						this.craftingTransaction = null;
-//					}
                 } else if (this.enchantTransaction != null) {
                     if (enchantTransaction.checkForEnchantPart(actions)) {
                         for (InventoryAction action : actions) {
@@ -4660,6 +4620,70 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         super.removeAllWindows(permanent);
     }
 
+    private void handleLauncherPackResponse(byte status) {
+        LauncherPackTransfer transfer = launcherPackTransfer;
+        if (status == ResourcePackClientResponsePacket.STATUS_REFUSED) {
+            close("", "disconnectionScreen.noReason");
+            return;
+        }
+        if (!isConnected() || isClosed() || !transfer.accept(status)) {
+            return;
+        }
+        if (transfer.phase() == LauncherPackTransfer.Phase.WAITING_FOR_COMPLETION) {
+            ResourcePackStackPacket121130 stack = new ResourcePackStackPacket121130();
+            stack.mustAccept = true;
+            if (!dataPacket(stack)) {
+                close("", "disconnectionScreen.resourcePack");
+            }
+            return;
+        }
+
+        StartGamePacket121130 start = new StartGamePacket121130();
+        start.protocol = getAbstractProtocol();
+        start.netease = true;
+        start.entityUniqueId = SYNAPSE_PLAYER_ENTITY_ID;
+        start.entityRuntimeId = SYNAPSE_PLAYER_ENTITY_ID;
+        start.worldName = server.getNetwork().getName();
+        start.y = start.spawnY = 64;
+        start.gameRules = GameRules.getDefault();
+        start.playerGamemode = ADVENTURE;
+        start.worldGamemode = ADVENTURE;
+        start.isTexturePacksRequired = true;
+        if (!dataPacket(start)) {
+            close("", "disconnectionScreen.resourcePack");
+            return;
+        }
+        server.getScheduler().scheduleDelayedTask(SynapseAPI.getInstance(), this::transferForLauncherPacks, 12);
+    }
+
+    private void transferForLauncherPacks() {
+        LauncherPackTransfer transfer = launcherPackTransfer;
+        if (!isConnected() || isClosed() || loggedIn || isMainThreadInputEnabled() && !isAcceptingInputPackets() || !transfer.prepareTransfer()) {
+            return;
+        }
+        TransferPacket packet = new TransferPacket();
+        packet.address = transfer.endpoint().getHost();
+        packet.port = transfer.endpoint().getPort();
+        if (!sendLauncherPackTransfer(packet)) {
+            expireLauncherPackTransfer();
+        }
+    }
+
+    protected boolean isLauncherPackTransferEnabled() {
+        return false;
+    }
+
+    protected boolean sendLauncherPackTransfer(TransferPacket packet) {
+        return dataPacket(packet);
+    }
+
+    private void expireLauncherPackTransfer() {
+        if (isConnected() && !isClosed() && !loggedIn) {
+            launcherPackTransfer.abort();
+            close("", "disconnectionScreen.resourcePack");
+        }
+    }
+
     @Override
     protected DataPacket generateResourcePackInfoPacket() {
         if (getProtocol() >= AbstractProtocol.PROTOCOL_121_90.getProtocolStart()) {
@@ -4669,6 +4693,14 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 resourcePacket.resourcePackEntries = ArrayUtils.addAll(resourcePacket.resourcePackEntries, behaviourPacks.values().toArray(new ResourcePack[0]));
             }
             resourcePacket.mustAccept = forceResources;
+            if (isFirstTimeLogin && isNetEaseClient() && forceResources && !loggedIn && launcherPackTransfer == null && isLauncherPackTransferEnabled()) {
+                LoginChainData login = getLoginChainData();
+                launcherPackTransfer = LauncherPackTransfer.begin(getUniqueId(), getProtocol(), login.getNetEasePlatform(), login.getServerAddress(), resourcePacket.resourcePackEntries);
+                if (launcherPackTransfer != null) {
+                    resourcePacket.resourcePackEntries = new ResourcePack[0];
+                    getServer().getScheduler().scheduleDelayedTask(SynapseAPI.getInstance(), this::expireLauncherPackTransfer, Server.TPS * 15);
+                }
+            }
             return resourcePacket;
         }
         if (getProtocol() >= AbstractProtocol.PROTOCOL_121_50.getProtocolStart()) {
@@ -4855,6 +4887,10 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         return USE_SUB_CHUNK_REQUEST && this.protocol >= AbstractProtocol.PROTOCOL_118.getProtocolStart() /*&& (this.isBlobCacheAvailable() || !this.isNetEaseClient())*/;
     }
 
+    protected boolean allowCenterChunkWithoutCache() {
+        return CENTER_CHUNK_WITHOUT_CACHE;
+    }
+
     @Override
     public void sendChunk(int dimension, int x, int z, int subChunkCount, ChunkCachedData cachedData, DataPacket packet) {
         @Nullable ChunkSendContext chunkContext = this.captureChunkSendContext();
@@ -4873,10 +4909,11 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         long chunkHash = Level.chunkHash(x, z);
         this.usedChunks.put(chunkHash, true);
         this.chunkLoadCount++;
-        boolean centerChunk = !this.isNeedLevelChangeLoadScreen() && CENTER_CHUNK_WITHOUT_CACHE && this.getChunkX() == x && this.getChunkZ() == z;
+        boolean allowCenterWithoutCache = this.allowCenterChunkWithoutCache();
+        boolean centerChunk = !this.isNeedLevelChangeLoadScreen() && allowCenterWithoutCache && this.getChunkX() == x && this.getChunkZ() == z;
 
         if (!this.isSubChunkRequestAvailable()) {
-            if (this.isBlobCacheAvailable() && !this.isBlobCacheDisabled()) {
+            if (this.isBlobCacheAvailable() && (!centerChunk || !allowCenterWithoutCache) && !this.isBlobCacheDisabled()) {
                 ChunkBlobCache blobCache = cachedData.getBlobCache();
                 long[] blobIds;
                 Long2ObjectMap<byte[]> blobs;
@@ -4891,8 +4928,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 ObjectIterator<Long2ObjectMap.Entry<byte[]>> iter = Long2ObjectMaps.fastIterator(blobs);
                 while (iter.hasNext()) {
                     Long2ObjectMap.Entry<? extends byte[]> entry = iter.next();
-                    long hash = entry.getLongKey();
-                    clientCacheTrack.put(hash, new BlobTrack(hash, entry.getValue()));
+                    this.trackClientCacheBlob(entry.getLongKey(), entry.getValue());
                 }
 
                 LevelChunkPacket pk = createLevelChunkPacket();
@@ -4939,7 +4975,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             }
 
             long hash = ids[ids.length - 1]; // biome
-            this.clientCacheTrack.put(hash, new BlobTrack(hash, blobs.get(hash)));
+            this.trackClientCacheBlob(hash, blobs.get(hash));
 
             LevelChunkPacket pk = createLevelChunkPacket();
             pk.chunkX = x;
@@ -5005,10 +5041,11 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         pk.chunkX = x;
         pk.chunkZ = z;
         pk.dimension = dimension;
+        boolean allowCenterWithoutCache = this.allowCenterChunkWithoutCache();
         if (!this.isSubChunkRequestAvailable()) {
             centerChunk = this.getChunkX() == x && this.getChunkZ() == z;
 
-            if (this.isBlobCacheAvailable() && (!centerChunk || !CENTER_CHUNK_WITHOUT_CACHE) && !this.isBlobCacheDisabled()) {
+            if (this.isBlobCacheAvailable() && (!centerChunk || !allowCenterWithoutCache) && !this.isBlobCacheDisabled()) {
                 ChunkBlobCache blobCache = cachedData.getBlobCache();
                 long[] blobIds;
                 Long2ObjectMap<byte[]> blobs;
@@ -5023,8 +5060,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 ObjectIterator<Long2ObjectMap.Entry<byte[]>> iter = Long2ObjectMaps.fastIterator(blobs);
                 while (iter.hasNext()) {
                     Long2ObjectMap.Entry<? extends byte[]> entry = iter.next();
-                    long hash = entry.getLongKey();
-                    clientCacheTrack.put(hash, new BlobTrack(hash, entry.getValue()));
+                    this.trackClientCacheBlob(entry.getLongKey(), entry.getValue());
                 }
 
                 pk.subChunkCount = subChunkCount;
@@ -5049,7 +5085,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             if (centerChunk) {
                 this.teleportChunkLoaded = true;
             }
-        } else if (this.isBlobCacheAvailable() && this.isSubModeLevelChunkBlobCacheEnabled() && !(centerChunk = !this.isNeedLevelChangeLoadScreen() && CENTER_CHUNK_WITHOUT_CACHE && this.getChunkX() == x && this.getChunkZ() == z)) {
+        } else if (this.isBlobCacheAvailable() && this.isSubModeLevelChunkBlobCacheEnabled() && !(centerChunk = !this.isNeedLevelChangeLoadScreen() && allowCenterWithoutCache && this.getChunkX() == x && this.getChunkZ() == z)) {
             ChunkBlobCache blobCache = cachedData.getBlobCache();
             long[] ids;
             Long2ObjectMap<byte[]> blobs;
@@ -5062,7 +5098,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
             }
 
             long hash = ids[ids.length - 1]; // biome
-            this.clientCacheTrack.put(hash, new BlobTrack(hash, blobs.get(hash)));
+            this.trackClientCacheBlob(hash, blobs.get(hash));
 
             pk.subChunkCount = LevelChunkPacket.CLIENT_REQUEST_TRUNCATED_COLUMN_FAKE_COUNT;
             pk.subChunkRequestLimit = subChunkCount;
@@ -5114,7 +5150,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
         ChunkBlobCache blobCache = cachedData.getBlobCache();
         int chunkYIndexOffset = level.getHeightRange().getChunkYIndexOffset();
-        boolean centerChunk = !this.isNeedLevelChangeLoadScreen() && CENTER_CHUNK_WITHOUT_CACHE && this.getChunkX() == x && this.getChunkZ() == z;
+        boolean centerChunk = !this.isNeedLevelChangeLoadScreen() && this.allowCenterChunkWithoutCache() && this.getChunkX() == x && this.getChunkZ() == z;
         byte[][] payloads = payload.get(blockVersion);
         // 响应后始终独立同步方块实体；循环会清空请求集合，先保留本次响应的子区块范围
         IntSet sentSubChunks = new IntOpenHashSet(requests);
@@ -5167,7 +5203,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 }
 
                 long hash = ids[index];
-                this.clientCacheTrack.put(hash, new BlobTrack(hash, blobs.get(hash)));
+                this.trackClientCacheBlob(hash, blobs.get(hash));
 
                 pk.data = blobCache.getSubChunkPayloads()[index];
                 pk.blobId = hash;
@@ -5217,7 +5253,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         assert packetCache != null;
         ChunkBlobCache blobCache = cachedData.getBlobCache();
         int chunkYIndexOffset = level.getHeightRange().getChunkYIndexOffset();
-        boolean centerChunk = !this.isNeedLevelChangeLoadScreen() && CENTER_CHUNK_WITHOUT_CACHE && this.getChunkX() == x && this.getChunkZ() == z;
+        boolean centerChunk = !this.isNeedLevelChangeLoadScreen() && this.allowCenterChunkWithoutCache() && this.getChunkX() == x && this.getChunkZ() == z;
         BatchPacket[] packets = packetCache.getSubChunkPackets(blockVersion);
         SubChunkPacket[] packetsUncompressed = packetCache.getSubChunkPacketsUncompressed(blockVersion);
         // 响应后始终独立同步方块实体；循环会清空请求集合，先保留本次响应的子区块范围
@@ -5288,7 +5324,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                 }
 
                 long hash = ids[index];
-                this.clientCacheTrack.put(hash, new BlobTrack(hash, blobs.get(hash)));
+                this.trackClientCacheBlob(hash, blobs.get(hash));
 
                 SubChunkPacket pk = this.createSubChunkPacket();
                 pk.dimension = dimension;
@@ -5405,36 +5441,63 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         return !this.subChunkRequestQueue.isEmpty();
     }
 
+    /**
+     * 单 tick 允许处理的子区块列数上限；默认沿用 {@link #chunksPerTick}，高速玩法子类可按需放宽。
+     */
+    protected int getSubChunksPerTick() {
+        return this.chunksPerTick;
+    }
+
     @Override
     protected void processSubChunkRequest() {
-        if (!this.connected) {
+        if (!this.connected || this.subChunkRequestQueue.isEmpty()) {
             return;
         }
+        int budget = Math.max(1, this.getSubChunksPerTick());
         int count = 0;
 
-        ObjectIterator<Long2ObjectMap.Entry<IntSet>> iter = this.subChunkRequestQueue.long2ObjectEntrySet().iterator();
-        while (iter.hasNext()) {
-            if (count >= this.chunksPerTick) {
+        LongList indexes = new LongArrayList(this.subChunkRequestQueue.keySet());
+        indexes.unstableSort(this.chunkComparator.snapshot());
+
+        for (int i = 0, len = indexes.size(); i < len; i++) {
+            if (!this.connected || count >= budget) {
                 break;
             }
-
-            Long2ObjectMap.Entry<IntSet> entry = iter.next();
-            long index = entry.getLongKey();
+            long index = indexes.getLong(i);
+            IntSet newRequests = this.subChunkRequestQueue.remove(index);
+            if (newRequests == null || newRequests.isEmpty()) {
+                continue;
+            }
             int chunkX = Level.getHashX(index);
             int chunkZ = Level.getHashZ(index);
-            IntSet newRequests = entry.getValue();
 
-            if (this.level.requestSubChunks(chunkX, chunkZ, this, getDummyDimension())) {
-                IntSet requests = this.subChunkSendQueue.get(index);
-                if (requests == null) {
-                    requests = newRequests;
-                    this.subChunkSendQueue.put(index, requests);
-                } else {
-                    requests.addAll(newRequests);
+            // 先并入 subChunkSendQueue 再调用 requestSubChunks，以支持 Level 同 tick 缓存直发同步回调 sendSubChunks。
+            IntSet existing = this.subChunkSendQueue.get(index);
+            IntSet addedOnly = null;
+            if (existing == null) {
+                this.subChunkSendQueue.put(index, newRequests);
+            } else {
+                addedOnly = new IntOpenHashSet();
+                IntIterator addIter = newRequests.iterator();
+                while (addIter.hasNext()) {
+                    int y = addIter.nextInt();
+                    if (existing.add(y)) {
+                        addedOnly.add(y);
+                    }
                 }
+            }
 
+            if (this.level != null && this.level.requestSubChunks(chunkX, chunkZ, this, getDummyDimension())) {
                 ++count;
             } else {
+                if (existing == null) {
+                    this.subChunkSendQueue.remove(index);
+                } else if (addedOnly != null && !addedOnly.isEmpty()) {
+                    existing.removeAll(addedOnly);
+                    if (existing.isEmpty()) {
+                        this.subChunkSendQueue.remove(index);
+                    }
+                }
                 boolean playerNotFound = this.getLoaderId() <= 0;
 
                 IntIterator yIter = newRequests.iterator();
@@ -5456,7 +5519,6 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                     yIter.remove();
                 }
             }
-            iter.remove();
         }
     }
 
@@ -5474,11 +5536,11 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 */
 
     public boolean isSubChunkBlobCacheEnabled() {
-        return true;
+        return !this.isBlobCacheDisabled();
     }
 
     public boolean isSubModeLevelChunkBlobCacheEnabled() {
-        return true;
+        return !this.isBlobCacheDisabled();
     }
 
     protected boolean handleSubChunkRequest(int dimension, int subChunkX, int subChunkY, int subChunkZ) {
@@ -5519,7 +5581,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         int chunkX = getChunkX();
         int chunkZ = getChunkZ();
         int chunkRadius = getViewDistance();
-        final int threshold = 2;
+        final int threshold = 2 + Math.max(0, this.getChunkUnloadHysteresis());
         if (subChunkX > chunkX + chunkRadius + threshold || subChunkX < chunkX - chunkRadius - threshold || subChunkZ > chunkZ + chunkRadius + threshold || subChunkZ < chunkZ - chunkRadius - threshold) {
             SubChunkPacket pk = this.createSubChunkPacket();
             pk.dimension = dimension;
@@ -5555,7 +5617,25 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
     @Override
     protected void onDimensionChangeSuccess() {
+        this.resetChunkPublisherUpdateCache();
 //        log.info("dimension change success: {}", this);
+    }
+
+    @Override
+    protected boolean switchLevel(Level targetLevel) {
+        this.resetChunkPublisherUpdateCache();
+        return super.switchLevel(targetLevel);
+    }
+
+    @Override
+    protected void respawn() {
+        this.resetChunkPublisherUpdateCache();
+        super.respawn();
+    }
+
+    protected void resetChunkPublisherUpdateCache() {
+        this.chunkPublisherSent = false;
+        this.lastChunkPublisherLevel = null;
     }
 
     @Override
@@ -5711,13 +5791,35 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
     }
 
     @Override
-    protected void noticeChunkPublisherUpdate() {
+    public void noticeChunkPublisherUpdate() {
+        int chunkX = getChunkX();
+        int chunkZ = getChunkZ();
+        int centerX = (chunkX << 4) + 8;
+        int centerZ = (chunkZ << 4) + 8;
+        int radius = Math.min(Player.MAX_VIEW_DISTANCE, this.getViewDistance() + Math.max(0, this.getChunkUnloadHysteresis()) + 2) << 4;
+        int dimension = getDummyDimension();
+        Level currentLevel = this.level;
+        if (this.chunkPublisherSent
+                && this.lastChunkPublisherChunkX == chunkX
+                && this.lastChunkPublisherChunkZ == chunkZ
+                && this.lastChunkPublisherRadius == radius
+                && this.lastChunkPublisherDimension == dimension
+                && this.lastChunkPublisherLevel == currentLevel) {
+            return;
+        }
+        this.chunkPublisherSent = true;
+        this.lastChunkPublisherChunkX = chunkX;
+        this.lastChunkPublisherChunkZ = chunkZ;
+        this.lastChunkPublisherRadius = radius;
+        this.lastChunkPublisherDimension = dimension;
+        this.lastChunkPublisherLevel = currentLevel;
+
         if (isNetEaseClient() && getProtocol() >= AbstractProtocol.PROTOCOL_118_30_NE.getProtocolStart()) {
             NetworkChunkPublisherUpdatePacket11830NE packet = new NetworkChunkPublisherUpdatePacket11830NE();
-            packet.x = getFloorX();
+            packet.x = centerX;
             packet.y = getFloorY();
-            packet.z = getFloorZ();
-            packet.radius = getViewDistance() << 4;
+            packet.z = centerZ;
+            packet.radius = radius;
             packet.neteaseMode = isNetEaseClient();
             dataPacket(packet);
             return;
@@ -5729,10 +5831,10 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
         }
 
         NetworkChunkPublisherUpdatePacket11920 packet = new NetworkChunkPublisherUpdatePacket11920();
-        packet.x = getFloorX();
+        packet.x = centerX;
         packet.y = getFloorY();
-        packet.z = getFloorZ();
-        packet.radius = getViewDistance() << 4;
+        packet.z = centerZ;
+        packet.radius = radius;
         dataPacket(packet);
     }
 
@@ -6649,22 +6751,29 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
 
     @Override
     public boolean setViewDistance(int distance) {
-        if (clientMaxViewDistance != -1) {
-            if (distance > clientMaxViewDistance) {
-                distance = clientMaxViewDistance;
-            }
-        } else if (distance > viewDistance) {
-            distance = viewDistance;
+        int maxView = this.getMaxViewDistance();
+        if (maxView > 0 && distance > maxView) {
+            distance = maxView;
         }
-        int viewDistance = Math.max(4, distance);
-        if (this.chunkRadius == viewDistance) {
+        // 必须同时受客户端实际请求的 viewDistance 钳制：
+        // 1.19.80+ 的 clientMaxViewDistance 只是硬件滑块上限，绝不能把 chunkRadius 推高到超过客户端真实渲染视距。
+        if (this.viewDistance > 0 && distance > this.viewDistance) {
+            distance = this.viewDistance;
+        }
+        if (this.clientMaxViewDistance != -1 && distance > this.clientMaxViewDistance) {
+            distance = this.clientMaxViewDistance;
+        }
+        int targetRadius = Math.max(4, distance);
+        if (this.chunkRadius == targetRadius) {
             return false;
         }
-        this.chunkRadius = viewDistance;
+        this.chunkRadius = targetRadius;
 
         ChunkRadiusUpdatedPacket pk = new ChunkRadiusUpdatedPacket();
-        pk.radius = viewDistance;
+        pk.radius = targetRadius;
         this.dataPacket(pk);
+        this.noticeChunkPublisherUpdate();
+        this.requestChunkOrder();
         return true;
     }
 

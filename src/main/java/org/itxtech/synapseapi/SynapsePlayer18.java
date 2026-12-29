@@ -4,6 +4,7 @@ import java.util.Map;
 
 import cn.nukkit.Player;
 import cn.nukkit.level.Position;
+import cn.nukkit.math.BlockVector3;
 import cn.nukkit.math.Vector3f;
 import cn.nukkit.network.SourceInterface;
 import cn.nukkit.network.protocol.*;
@@ -166,9 +167,7 @@ public class SynapsePlayer18 extends SynapsePlayer17 {
 	@Override
 	protected boolean orderChunks() {
 		if (super.orderChunks()) {
-			if (!loadQueue.isEmpty()) {
-				this.noticeChunkPublisherUpdate();
-			}
+			this.noticeChunkPublisherUpdate();
 			return true;
 		}
 		return false;
@@ -206,8 +205,8 @@ public class SynapsePlayer18 extends SynapsePlayer17 {
 
 	protected void noticeChunkPublisherUpdate() {
 		NetworkChunkPublisherUpdatePacket18 packet = new NetworkChunkPublisherUpdatePacket18();
-		packet.position = this.asBlockVector3();
-		packet.radius = this.getViewDistance() << 4;
+		packet.position = new BlockVector3((this.getChunkX() << 4) + 8, this.getFloorY(), (this.getChunkZ() << 4) + 8);
+		packet.radius = Math.min(Player.MAX_VIEW_DISTANCE, this.getViewDistance() + Math.max(0, this.getChunkUnloadHysteresis()) + 2) << 4;
 		this.dataPacket(packet);
 	}
 

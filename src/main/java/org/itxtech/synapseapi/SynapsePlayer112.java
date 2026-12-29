@@ -2,6 +2,7 @@ package org.itxtech.synapseapi;
 
 import cn.nukkit.Player;
 import cn.nukkit.entity.Entity;
+import cn.nukkit.lang.TextContainer;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Position;
 import cn.nukkit.level.format.generic.ChunkBlobCache;
@@ -11,10 +12,12 @@ import cn.nukkit.network.SourceInterface;
 import cn.nukkit.network.protocol.DataPacket;
 import cn.nukkit.network.protocol.LevelChunkPacket;
 import cn.nukkit.network.protocol.ProtocolInfo;
+import com.google.gson.JsonElement;
 import com.nukkitx.network.raknet.RakNetReliability;
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMaps;
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectIterator;
 import org.itxtech.synapseapi.multiprotocol.AbstractProtocol;
@@ -23,6 +26,7 @@ import org.itxtech.synapseapi.multiprotocol.protocol112.protocol.ClientCacheMiss
 import org.itxtech.synapseapi.multiprotocol.protocol112.protocol.ClientCacheStatusPacket112;
 import org.itxtech.synapseapi.multiprotocol.protocol112.protocol.StartGamePacket112;
 import org.itxtech.synapseapi.multiprotocol.utils.BiomeDefinitions;
+import org.itxtech.synapseapi.network.protocol.spp.PlayerLoginPacket;
 import org.itxtech.synapseapi.utils.BlobTrack;
 
 import javax.annotation.Nullable;
@@ -35,7 +39,12 @@ import static org.itxtech.synapseapi.SynapseSharedConstants.*;
 
 public class SynapsePlayer112 extends SynapsePlayer19 {
 
-	public Long2ObjectMap<BlobTrack> clientCacheTrack = null; //为null表示客户端未支持 TODO 代理跨服怎么办？
+	protected static final int CLIENT_CACHE_TRACK_MAX_SIZE = 16384;
+	protected static final int CLIENT_RECENT_BLOB_CACHE_MAX_SIZE = 4096;
+
+	public Long2ObjectMap<BlobTrack> clientCacheTrack = null; // 为 null 表示客户端未支持
+	private final Object clientCacheLock = new Object();
+	private Long2ObjectLinkedOpenHashMap<byte[]> recentClientBlobs = null;
 	protected int clientChunkLoadCount = 0;
 	protected boolean sendQueuedChunk = true;
 	protected long teleportChunkBlobHash;
@@ -45,13 +54,18 @@ public class SynapsePlayer112 extends SynapsePlayer19 {
 		// this.levelChangeLoadScreen = false;
 	}
 
-	/*@Override
+	@Override
 	public void handleLoginPacket(PlayerLoginPacket packet) {
 		super.handleLoginPacket(packet);
-		//客户端已经发了ClientCacheStatusPacket，等以后出bug的时候用
-		//if (packet.extra.has("blob_cache") && packet.extra.get("blob_cache").getAsBoolean())
-		//	initClientBlobCache();
-	}*/
+		// 跨服时立即进入 completeLoginSequence 并开始发块，不等待客户端对 LOGIN_SUCCESS 的 RTT 回复；
+		// 依赖上一服透传的 blob_cache 状态提前初始化（initClientBlobCache 幂等，后续收到 ClientCacheStatusPacket 无副作用）。
+		if (this.isSynapseLogin && !this.isFirstTimeLogin && !this.closed && packet.extra != null) {
+			JsonElement blobCache = packet.extra.get("blob_cache");
+			if (blobCache != null && blobCache.isJsonPrimitive() && blobCache.getAsBoolean()) {
+				this.initClientBlobCache();
+			}
+		}
+	}
 
 	@Override
 	protected DataPacket generateStartGamePacket(Position spawnPosition) {
@@ -138,8 +152,7 @@ public class SynapsePlayer112 extends SynapsePlayer19 {
 			ObjectIterator<Long2ObjectMap.Entry<byte[]>> iter = Long2ObjectMaps.fastIterator(blobs);
 			while (iter.hasNext()) {
 				Long2ObjectMap.Entry<? extends byte[]> entry = iter.next();
-				long hash = entry.getLongKey();
-				clientCacheTrack.put(hash, new BlobTrack(hash, entry.getValue()));
+				this.trackClientCacheBlob(entry.getLongKey(), entry.getValue());
 			}
 
 			LevelChunkPacket pk = createLevelChunkPacket();
@@ -206,8 +219,7 @@ public class SynapsePlayer112 extends SynapsePlayer19 {
 			ObjectIterator<Long2ObjectMap.Entry<byte[]>> iter = Long2ObjectMaps.fastIterator(blobs);
 			while (iter.hasNext()) {
 				Long2ObjectMap.Entry<? extends byte[]> entry = iter.next();
-				long hash = entry.getLongKey();
-				clientCacheTrack.put(hash, new BlobTrack(hash, entry.getValue()));
+				this.trackClientCacheBlob(entry.getLongKey(), entry.getValue());
 			}
 
 			pk.chunkX = x;
@@ -276,21 +288,157 @@ public class SynapsePlayer112 extends SynapsePlayer19 {
         pkList.forEach(this::dataPacket);
 	}
 
+	private Object getClientCacheLock() {
+		return this.clientCacheLock != null ? this.clientCacheLock : this;
+	}
+
 	protected void initClientBlobCache() {
-		if (USE_CLIENT_BLOB_CACHE && this.clientCacheTrack == null) {
-			this.clientCacheTrack = new Long2ObjectOpenHashMap<BlobTrack>() {
-				@Override
-				public BlobTrack put(long hash, BlobTrack track) {
-					BlobTrack oldValue = super.put(hash, track);
-					if (oldValue != null) {
-						track.retain(oldValue.refCnt());
+		if (!USE_CLIENT_BLOB_CACHE) {
+			return;
+		}
+		boolean initialized = false;
+		synchronized (this.getClientCacheLock()) {
+			if (this.clientCacheTrack == null) {
+				this.clientCacheTrack = new Long2ObjectLinkedOpenHashMap<BlobTrack>() {
+					@Override
+					public BlobTrack put(long hash, BlobTrack track) {
+						BlobTrack oldValue = super.put(hash, track);
+						if (oldValue != null) {
+							track.retain(oldValue.refCnt());
+						}
+						return oldValue;
 					}
-					return oldValue;
-				}
-			};
-			int blobCacheChunkSendPreTick = SynapseAPI.getInstance().getBlobCacheChunkSendPreTick();
+
+					@Override
+					public BlobTrack putAndMoveToLast(long hash, BlobTrack track) {
+						BlobTrack oldValue = super.putAndMoveToLast(hash, track);
+						if (oldValue != null) {
+							track.retain(oldValue.refCnt());
+						}
+						return oldValue;
+					}
+				};
+				initialized = true;
+			}
+		}
+		if (initialized) {
+			SynapseAPI api = SynapseAPI.getInstance();
+			int blobCacheChunkSendPreTick = api != null ? api.getBlobCacheChunkSendPreTick() : 0;
 			this.chunksPerTick = blobCacheChunkSendPreTick > 0 ? blobCacheChunkSendPreTick : this.chunksPerTick * 2;
-			getServer().getLogger().info(this.getName() + "已启用客户端区块缓存, 每tick发送区块被设为" + this.chunksPerTick);
+			if (this.server != null && this.server.getLogger() != null) {
+				this.server.getLogger().info(this.getName() + "已启用客户端区块缓存, 每tick发送区块被设为" + this.chunksPerTick);
+			}
+		}
+	}
+
+	protected void trackClientCacheBlob(long hash, @Nullable byte[] blob) {
+		if (blob == null) {
+			return;
+		}
+		synchronized (this.getClientCacheLock()) {
+			Long2ObjectMap<BlobTrack> trackMap = this.clientCacheTrack;
+			if (trackMap == null) {
+				return;
+			}
+			if (trackMap instanceof Long2ObjectLinkedOpenHashMap<BlobTrack> linked) {
+				if (linked.size() >= CLIENT_CACHE_TRACK_MAX_SIZE && !linked.containsKey(hash)) {
+					BlobTrack evicted = linked.removeFirst();
+					if (evicted != null && evicted.getBlob() != null) {
+						this.rememberRecentClientBlobLocked(evicted.getHash(), evicted.getBlob());
+					}
+				}
+				linked.putAndMoveToLast(hash, new BlobTrack(hash, blob));
+			} else {
+				trackMap.put(hash, new BlobTrack(hash, blob));
+			}
+		}
+	}
+
+	private void rememberRecentClientBlobLocked(long hash, byte[] blob) {
+		if (this.recentClientBlobs == null) {
+			this.recentClientBlobs = new Long2ObjectLinkedOpenHashMap<>();
+		}
+		this.recentClientBlobs.putAndMoveToLast(hash, blob);
+		while (this.recentClientBlobs.size() > CLIENT_RECENT_BLOB_CACHE_MAX_SIZE) {
+			this.recentClientBlobs.removeFirst();
+		}
+	}
+
+	protected void handleClientCacheBlobStatus(LongSet missSet, LongSet hitSet, boolean reliableOrdered) {
+		ClientCacheMissResponsePacket112 responsePk = new ClientCacheMissResponsePacket112();
+		synchronized (this.getClientCacheLock()) {
+			Long2ObjectMap<BlobTrack> trackMap = this.clientCacheTrack;
+			if (trackMap == null) {
+				return;
+			}
+			for (long id : missSet) {
+				BlobTrack track = trackMap.remove(id);
+				if (track != null) {
+					byte[] blob = track.getBlob();
+					if (blob != null) {
+						responsePk.blobs.put(id, blob);
+						this.rememberRecentClientBlobLocked(id, blob);
+					}
+					this.clientChunkLoadCount += track.refCnt();
+				} else if (this.recentClientBlobs != null) {
+					byte[] recentBlob = this.recentClientBlobs.getAndMoveToLast(id);
+					if (recentBlob != null) {
+						responsePk.blobs.put(id, recentBlob);
+					}
+				}
+
+				if (id == this.teleportChunkBlobHash) {
+					this.teleportChunkLoaded = true;
+				}
+			}
+		}
+		if (reliableOrdered) {
+			responsePk.setReliability(RakNetReliability.RELIABLE_ORDERED);
+		}
+		this.dataPacket(responsePk);
+
+		synchronized (this.getClientCacheLock()) {
+			Long2ObjectMap<BlobTrack> trackMap = this.clientCacheTrack;
+			if (trackMap != null) {
+				for (long id : hitSet) {
+					BlobTrack track = trackMap.remove(id);
+					if (track != null) {
+						byte[] blob = track.getBlob();
+						if (blob != null) {
+							this.rememberRecentClientBlobLocked(id, blob);
+						}
+						this.clientChunkLoadCount += track.refCnt();
+					}
+
+					if (id == this.teleportChunkBlobHash) {
+						this.teleportChunkLoaded = true;
+					}
+				}
+			}
+		}
+
+		this.sendQueuedChunk = true;
+	}
+
+	protected void clearClientCacheTrack() {
+		synchronized (this.getClientCacheLock()) {
+			if (this.clientCacheTrack != null) {
+				this.clientCacheTrack.clear();
+			}
+			if (this.recentClientBlobs != null) {
+				this.recentClientBlobs.clear();
+			}
+		}
+	}
+
+	@Override
+	public void close(TextContainer message, String reason, boolean notify) {
+		try {
+			super.close(message, reason, notify);
+		} finally {
+			if (this.closed) {
+				this.clearClientCacheTrack();
+			}
 		}
 	}
 
@@ -315,48 +463,7 @@ public class SynapsePlayer112 extends SynapsePlayer19 {
 				if (!callPacketReceiveEvent(packet)) break;
 				if (this.isBlobCacheAvailable()) {
 					ClientCacheBlobStatusPacket112 pk = (ClientCacheBlobStatusPacket112) packet;
-
-					//this.getServer().getLogger().warning("[ClientCache] recv ClientCacheBlobStatusPacket");
-					//List<String> dump = new ArrayList<>();
-					//for (long blobId : pk.missHashes) {
-					//	dump.add(Binary.bytesToHexString(Binary.writeLLong(blobId)));
-					//}
-					//this.getServer().getLogger().warning("miss=" + Arrays.toString(dump.toArray()));
-					//this.getServer().getLogger().warning("hit=" + Arrays.toString(pk.hitHashes));
-
-					ClientCacheMissResponsePacket112 responsePk = new ClientCacheMissResponsePacket112();
-					for (long id : pk.missSet) {
-						BlobTrack track = clientCacheTrack.get(id);
-						if (track != null) {
-							responsePk.blobs.put(id, track.getBlob());
-							this.clientChunkLoadCount += track.refCnt();
-							clientCacheTrack.remove(id);
-							//this.getServer().getLogger().warning("[ClientCache] del " + id);
-						}
-
-						if (id == teleportChunkBlobHash) {
-							this.teleportChunkLoaded = true;
-						}
-					}
-					responsePk.setReliability(RakNetReliability.RELIABLE_ORDERED);
-					this.dataPacket(responsePk);
-
-					//this.getServer().getLogger().warning("[ClientCache] sent ClientCacheMissResponsePacket");
-					//this.getServer().getLogger().warning("blobs=" + Arrays.toString(responsePk.blobs.keySet().toArray()));
-
-					for (long id : pk.hitSet) {
-						BlobTrack track = clientCacheTrack.remove(id);
-						if (track != null) {
-							this.clientChunkLoadCount += track.refCnt();
-						}
-						//this.getServer().getLogger().warning("[ClientCache] del " + id);
-
-						if (id == teleportChunkBlobHash) {
-							this.teleportChunkLoaded = true;
-						}
-					}
-
-					this.sendQueuedChunk = true;
+					this.handleClientCacheBlobStatus(pk.missSet, pk.hitSet, true);
 				}
 				break;
 			default:

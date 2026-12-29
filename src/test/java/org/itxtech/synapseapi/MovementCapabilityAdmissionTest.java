@@ -6,6 +6,7 @@ import cn.nukkit.entity.data.EntityMetadata;
 import cn.nukkit.math.SimpleAxisAlignedBB;
 import cn.nukkit.event.server.DataPacketReceiveEvent;
 import cn.nukkit.level.Level;
+import cn.nukkit.level.format.LevelProvider;
 import cn.nukkit.level.format.generic.BaseFullChunk;
 import cn.nukkit.network.PacketViolationReason;
 import cn.nukkit.network.input.InboundContext;
@@ -52,6 +53,9 @@ class MovementCapabilityAdmissionTest {
         when(server.getPlayerInputProcessor()).thenReturn(missingProcessor ? null : processor);
         when(server.isPrimaryThread()).thenReturn(true);
         when(chunk.isGenerated()).thenReturn(true);
+        // 取消的是原地转向，回退后仍在同一已加载区块。
+        when(chunk.getProvider()).thenReturn(mock(LevelProvider.class));
+        when(level.getChunkIfLoaded(0, 0)).thenReturn(chunk);
         when(level.getDifficulty()).thenReturn(1);
         doReturn(true).when(player).isInitialized();
         doReturn(true).when(player).isMainThreadInputEnabled();
