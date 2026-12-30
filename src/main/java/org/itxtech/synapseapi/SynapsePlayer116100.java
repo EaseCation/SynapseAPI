@@ -5404,35 +5404,43 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
     }
 
     @Override
-    protected void clearSubChunkQueues() {
-        this.clearSubChunkQueue(this.subChunkSendQueue);
-        this.clearSubChunkQueue(this.subChunkRequestQueue);
+    protected void cancelSubChunkRequests(Level oldLevel) {
+        for (long index : this.subChunkSendQueue.keySet()) {
+            oldLevel.removeSubChunkRequest(this, index);
+        }
+        this.clearSubChunkQueues();
     }
 
-    protected void clearSubChunkQueue(Long2ObjectMap<IntSet> subChunkQueue) {
-        ObjectIterator<Long2ObjectMap.Entry<IntSet>> iter = subChunkQueue.long2ObjectEntrySet().iterator();
-        while (iter.hasNext()) {
-            Long2ObjectMap.Entry<IntSet> entry = iter.next();
+    @Override
+    public boolean hasPendingSubChunkRequest(long index) {
+        return this.subChunkRequestQueue.containsKey(index) || this.subChunkSendQueue.containsKey(index);
+    }
+
+    @Override
+    protected void clearSubChunkQueues() {
+        // 答复会触发发包事件，先换成新队列，期间收到的新请求不会被一并清掉
+        Long2ObjectMap<IntSet> submitted = this.subChunkSendQueue;
+        Long2ObjectMap<IntSet> waiting = this.subChunkRequestQueue;
+        this.subChunkSendQueue = new Long2ObjectOpenHashMap<>();
+        this.subChunkRequestQueue = new Long2ObjectOpenHashMap<>();
+        // 事件可能再次切换维度，全部请求都属于清理开始时的维度
+        int dimension = this.getDummyDimension();
+        this.rejectSubChunkRequests(submitted, dimension);
+        this.rejectSubChunkRequests(waiting, dimension);
+    }
+
+    private void rejectSubChunkRequests(Long2ObjectMap<IntSet> requests, int dimension) {
+        for (Long2ObjectMap.Entry<IntSet> entry : requests.long2ObjectEntrySet()) {
             long index = entry.getLongKey();
-            int chunkX = Level.getHashX(index);
-            int chunkZ = Level.getHashZ(index);
-            IntSet requests = entry.getValue();
-
-            IntIterator yIter = requests.iterator();
-            while (yIter.hasNext()) {
-                int chunkY = yIter.nextInt();
-
+            for (int chunkY : entry.getValue()) {
                 SubChunkPacket pk = this.createSubChunkPacket();
-                pk.dimension = this.getDummyDimension();  // Level.DIMENSION_OVERWORLD;
-                pk.subChunkX = chunkX;
+                pk.dimension = dimension;
+                pk.subChunkX = Level.getHashX(index);
                 pk.subChunkY = chunkY;
-                pk.subChunkZ = chunkZ;
+                pk.subChunkZ = Level.getHashZ(index);
                 pk.requestResult = SubChunkPacket.REQUEST_RESULT_NO_SUCH_CHUNK;
                 this.dataPacket(pk);
-
-                yIter.remove();
             }
-            iter.remove();
         }
     }
 
