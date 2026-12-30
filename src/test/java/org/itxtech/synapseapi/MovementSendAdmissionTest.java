@@ -26,6 +26,7 @@ import cn.nukkit.network.protocol.SetEntityMotionPacket;
 import cn.nukkit.network.protocol.TextPacket;
 import cn.nukkit.plugin.PluginManager;
 import org.itxtech.synapseapi.multiprotocol.AbstractProtocol;
+import org.itxtech.synapseapi.multiprotocol.protocol116220.protocol.PlayerAuthInputPacket116220;
 import org.itxtech.synapseapi.multiprotocol.protocol11920.protocol.NetworkChunkPublisherUpdatePacket11920;
 import org.itxtech.synapseapi.network.protocol.PacketSequence;
 import org.junit.jupiter.api.BeforeAll;
@@ -55,6 +56,47 @@ class MovementSendAdmissionTest {
             global.when(Server::getInstance).thenReturn(server);
             assertTrue(AbstractProtocol.PROTOCOL_121_20.getProtocolStart() > 0);
         }
+    }
+
+    @Test
+    void pausedSenderPublishesCommittedMovementAndResumesWithFreshDisplayState() {
+        Fixture fixture = new Fixture(true, true);
+        fixture.actor.enableObserverBroadcast();
+        fixture.recipient.setRawMovementBroadcastSuppressed(true);
+        fixture.actor.broadcastInput(10, 2);
+        ObserverMovementPublication first = fixture.actor.rawMovementPublication();
+        fixture.actor.setRawMovementBroadcastSuppressed(true);
+        fixture.actor.broadcastInput(11, 4);
+        fixture.actor.addMovement(1, 0, 0, 0, 0, 0);
+        fixture.actor.setRawMovementBroadcastSuppressed(false);
+        fixture.actor.sendRawMovement(first, fixture.recipient, fixture.movement());
+        fixture.actor.broadcastInput(12, 2);
+
+        List<DataPacket> sent = fixture.sent(3);
+        assertEquals(2, assertInstanceOf(MovePlayerPacket.class, sent.get(0)).x);
+        assertEquals(1, assertInstanceOf(MovePlayerPacket.class, sent.get(1)).x);
+        assertEquals(2, assertInstanceOf(MovePlayerPacket.class, sent.get(2)).x);
+    }
+
+    @Test
+    void legacyFallbackReadsTheSenderOverrideAndStillHonorsTheServerSetting() {
+        Fixture fixture = new Fixture(false, false);
+        SynapseEntry entry = mock(SynapseEntry.class);
+        SynapseAPI api = mock(SynapseAPI.class);
+        when(entry.getSynapse()).thenReturn(api);
+        when(api.isNetworkBroadcastPlayerMove()).thenReturn(true);
+        fixture.actor.synapseEntry = entry;
+        fixture.recipient.synapseEntry = entry;
+        assertTrue(fixture.actor.isLegacyMovementBroadcastEnabled());
+
+        fixture.actor.setRawMovementBroadcastSuppressed(true);
+        assertFalse(fixture.actor.isLegacyMovementBroadcastEnabled());
+        assertTrue(fixture.recipient.isLegacyMovementBroadcastEnabled());
+
+        fixture.actor.setRawMovementBroadcastSuppressed(false);
+        assertTrue(fixture.actor.isLegacyMovementBroadcastEnabled());
+        when(api.isNetworkBroadcastPlayerMove()).thenReturn(false);
+        assertFalse(fixture.actor.isLegacyMovementBroadcastEnabled());
     }
 
     @Test
@@ -647,6 +689,7 @@ class MovementSendAdmissionTest {
         private final boolean enabled;
         private long observedEpoch;
         private boolean healthy = true;
+        private boolean observerBroadcast;
 
         private ProbePlayer(SourceInterface transport, boolean enabled) {
             super(transport, null, 0L, InetSocketAddress.createUnresolved("localhost", 0));
@@ -664,5 +707,28 @@ class MovementSendAdmissionTest {
         @Override public boolean isNetEaseClient() { return false; }
         @Override public int getEntityViewDistance() { return 16; }
         @Override protected float getBaseOffset() { return 1.62f; }
+
+        private void enableObserverBroadcast() {
+            this.observerBroadcast = true;
+            this.bindInputSession(new ServerInputDispatcher.Session(this.getSessionId()));
+        }
+
+        private void broadcastInput(long tick, float x) {
+            PlayerAuthInputPacket116220 packet = new PlayerAuthInputPacket116220();
+            packet.tick = tick;
+            packet.x = x;
+            packet.y = 1.62f;
+            this.broadcastObserverInput(packet, this.getMovementEpoch(), this.rawMovementPublication());
+        }
+
+        @Override
+        protected boolean isObserverRawBroadcastEnabled() {
+            return this.observerBroadcast;
+        }
+
+        @Override
+        public boolean isServerAuthoritativeMovementEnabled() {
+            return this.observerBroadcast;
+        }
     }
 }
