@@ -200,8 +200,8 @@ class IndependentAirUseAdmissionTest {
             doReturn(enabled).when(player).isMainThreadInputEnabled();
             doReturn(true).when(player).isOnline();
             doReturn(true).when(player).isAlive();
-            doReturn(true).when(player).isAcceptingInputPackets();
-            doReturn(true).when(player).isInputSessionActive();
+            doReturn(enabled).when(player).isAcceptingInputPackets();
+            doReturn(enabled).when(player).isInputSessionActive();
             doReturn(true).when(player).isServerAuthoritativeMovementEnabled();
             doReturn(true).when(player).isSurvivalLike();
             doReturn(false).when(player).isServerAuthoritativeInventoryEnabled();
@@ -329,8 +329,8 @@ class IndependentAirUseAdmissionTest {
             doReturn(enabled).when(player).isMainThreadInputEnabled();
             doReturn(true).when(player).isOnline();
             doReturn(true).when(player).isAlive();
-            doReturn(true).when(player).isAcceptingInputPackets();
-            doReturn(true).when(player).isInputSessionActive();
+            doReturn(enabled).when(player).isAcceptingInputPackets();
+            doReturn(enabled).when(player).isInputSessionActive();
             doReturn(true).when(player).isCurrentInputPosition();
             doReturn(true).when(player).isServerAuthoritativeMovementEnabled();
             doReturn(true).when(player).supportsPacketSequences();

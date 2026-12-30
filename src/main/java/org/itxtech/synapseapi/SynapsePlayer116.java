@@ -726,7 +726,7 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 										}
 									}
 
-									if (itemSource != null && (!this.isOnline() || !this.isInputSessionActive()
+									if (itemSource != null && (!this.isOnline() || this.isMainThreadInputEnabled() && !this.isInputSessionActive()
 									        || this.getMovementEpoch() != itemSourceEpoch || !itemSource.isSelectedBy(this.inventory))) {
 									    break packetswitch;
 									}
@@ -1822,7 +1822,7 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 										}
 									}
 
-									if (itemSource != null && (!this.isOnline() || !this.isInputSessionActive()
+									if (itemSource != null && (!this.isOnline() || this.isMainThreadInputEnabled() && !this.isInputSessionActive()
 									        || this.getMovementEpoch() != itemSourceEpoch || !itemSource.isSelectedBy(this.inventory))) {
 									    break;
 									}
