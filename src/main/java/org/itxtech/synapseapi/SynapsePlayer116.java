@@ -112,8 +112,15 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 	@Nullable
 	private TemporaryInventoryRecovery temporaryInventoryRecovery;
 
+	// 消耗品在旧输入路径也要核对交互事件前的原槽，防止回调换物后写回旧物品。
+	protected final InventorySlotReference captureAirUseSource(Item item) {
+		return this.isMainThreadInputEnabled() || this.tracksConsumption(item)
+				? this.inventory.captureHeldItem() : null;
+	}
+
 	protected boolean serverAuthoritativeMovement = SERVER_AUTHORITATIVE_MOVEMENT;
 	protected long clientTickRaw;
+	private long lastConsumptionInputTick = -1;
 	private long clientTick = -1;
 	private long clientTickDiff;
 	private int clientTickTooFastCount;
@@ -531,6 +538,7 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
                                 }
                                 Item i = inventory.getItemInHand();
 								if (itemSlotReady && !i.is(Item.BRUSH)) {
+                                    this.cancelConsumption();
                                     this.setDataFlag(DATA_FLAG_ACTION, false);
                                 }
 
@@ -680,15 +688,20 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 								}
 
 								this.rebindStartedJavaItemUseHand(explicitItemUseHandAllowed, interactionHand);
-								InventorySlotReference itemSource = this.isMainThreadInputEnabled() ? this.inventory.captureHeldItem() : null;
+								InventorySlotReference itemSource = this.captureAirUseSource(item);
 								long itemSourceEpoch = itemSource == null ? 0 : this.getMovementEpoch();
+								long itemUseSequence = this.getActionSequence();
 								PlayerInteractEvent interactEvent = new PlayerInteractEvent(this, item, directionVector, face, PlayerInteractEvent.Action.RIGHT_CLICK_AIR);
                                 if (isSpectator()) {
                                     interactEvent.setCancelled();
                                 }
 								this.server.getPluginManager().callEvent(interactEvent);
 								if (interactEvent.isCancelled()
-								        || itemSource != null && !this.canStartItemUse(itemSource, itemSourceEpoch)) {
+								        || itemSource != null && !this.canStartItemUse(itemSource, itemSourceEpoch)
+								        || this.tracksConsumption(item) && this.getActionSequence() != itemUseSequence) {
+								    if (this.getActionSequence() == itemUseSequence) {
+								        this.cancelConsumption();
+								    }
 								    if (itemSource == null) {
 								        this.inventory.sendHeldItem(this);
 								    } else {
@@ -701,6 +714,9 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 										explicitItemUseHandAllowed, item.getId());
 								boolean itemAccepted = item.onClickAir(this, directionVector) || explicitShieldUse;
 								if (itemAccepted) {
+								    if (this.handleActiveConsumption(item)) {
+								        break packetswitch;
+								    }
 									if (this.isSurvivalLike()) {
 										if (itemSource == null) {
 										    this.inventory.setItemInHand(item);
@@ -1635,6 +1651,7 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
                                 }
                                 Item i = inventory.getItemInHand();
                                 if (itemSlotReady && !i.is(Item.BRUSH)) {
+                                    this.cancelConsumption();
                                     this.setDataFlag(DATA_FLAG_ACTION, false);
                                 }
 								boolean inventorySyncRequired = true;
@@ -1769,8 +1786,9 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 									item = this.inventory.getItemInHand();
 								}
 
-								InventorySlotReference itemSource = this.isMainThreadInputEnabled() ? this.inventory.captureHeldItem() : null;
+								InventorySlotReference itemSource = this.captureAirUseSource(item);
 								long itemSourceEpoch = itemSource == null ? 0 : this.getMovementEpoch();
+								long itemUseSequence = this.getActionSequence();
 								PlayerInteractEvent interactEvent = new PlayerInteractEvent(this, item, directionVector, face, PlayerInteractEvent.Action.RIGHT_CLICK_AIR);
                                 if (isSpectator()) {
                                     interactEvent.setCancelled();
@@ -1778,7 +1796,11 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 								this.server.getPluginManager().callEvent(interactEvent);
 								if (!this.canContinueInputState()) return;
 								if (interactEvent.isCancelled()
-								        || itemSource != null && !this.canStartItemUse(itemSource, itemSourceEpoch)) {
+								        || itemSource != null && !this.canStartItemUse(itemSource, itemSourceEpoch)
+								        || this.tracksConsumption(item) && this.getActionSequence() != itemUseSequence) {
+								    if (this.getActionSequence() == itemUseSequence) {
+								        this.cancelConsumption();
+								    }
 								    if (itemSource == null) {
 								        this.inventory.sendHeldItem(this);
 								    } else {
@@ -1788,6 +1810,9 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 								}
 
 								if (item.onClickAir(this, directionVector)) {
+								    if (this.handleActiveConsumption(item)) {
+								        break;
+								    }
 									if (this.isSurvivalLike()) {
 										if (itemSource == null) {
 										    this.inventory.setItemInHand(item);
@@ -1820,6 +1845,15 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 						} finally {
 							this.setItemInteractionHand(previousHand);
 						}
+					}
+				}
+
+				// 仅使用本帧独立的开始信号续吃，带事务的开始已由物品入口处理。
+				if (playerAuthInputPacket.getTick() > this.lastConsumptionInputTick) {
+					this.lastConsumptionInputTick = playerAuthInputPacket.getTick();
+					if (useItemData == null && playerAuthInputPacket.hasFlag(PlayerAuthInputFlags.START_USING_ITEM)
+							&& !this.isJavaClient() && this.canContinueInputState()) {
+						this.confirmNextConsumption();
 					}
 				}
 
@@ -2752,6 +2786,7 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 				}
 				Item i = inventory.getItemInHand();
 				if (itemSlotReady && !i.is(Item.BRUSH)) {
+					this.cancelConsumption();
 					this.setDataFlag(DATA_FLAG_ACTION, false);
 				}
 
@@ -2891,6 +2926,7 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 				this.rebindStartedJavaItemUseHand(explicitItemUseHandAllowed, interactionHand);
 				InventorySlotReference itemSource = this.inventory.captureHeldItem();
 				long itemSourceEpoch = itemSource == null ? 0 : this.getMovementEpoch();
+				long itemUseSequence = this.getActionSequence();
 				Item beforeUse = itemSource == null ? item.clone() : itemSource.getSnapshot();
 				PlayerInteractEvent interactEvent = new PlayerInteractEvent(this, item, directionVector, face, PlayerInteractEvent.Action.RIGHT_CLICK_AIR);
 				if (isSpectator()) {
@@ -2898,7 +2934,11 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 				}
 				this.server.getPluginManager().callEvent(interactEvent);
 				if (interactEvent.isCancelled()
-				        || itemSource != null && !this.canStartItemUse(itemSource, itemSourceEpoch)) {
+				        || itemSource != null && !this.canStartItemUse(itemSource, itemSourceEpoch)
+				        || this.tracksConsumption(item) && this.getActionSequence() != itemUseSequence) {
+				    if (this.getActionSequence() == itemUseSequence) {
+				        this.cancelConsumption();
+				    }
 				    if (itemSource == null) {
 				        this.inventory.sendHeldItem(this);
 				    } else {
@@ -2911,6 +2951,9 @@ public class SynapsePlayer116 extends SynapsePlayer113 {
 						explicitItemUseHandAllowed, item.getId());
 				boolean itemAccepted = item.onClickAir(this, directionVector) || explicitShieldUse;
 				if (itemAccepted) {
+				    if (this.handleActiveConsumption(item)) {
+				        return;
+				    }
 					if (this.isSurvivalLike() && !this.updateAuthoritativeItemUse(beforeUse, item, itemSource)) {
 						this.resyncItemUse(itemSource);
 						return;

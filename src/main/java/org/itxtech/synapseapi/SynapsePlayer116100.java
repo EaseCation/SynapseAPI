@@ -3827,6 +3827,7 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                                     }
                                     Item i = inventory.getItemInHand();
                                     if (itemSlotReady && !i.is(Item.BRUSH)) {
+                                        this.cancelConsumption();
                                         this.setDataFlag(DATA_FLAG_ACTION, false);
                                     }
 
@@ -3973,15 +3974,20 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                                     }
 
                                     this.rebindStartedJavaItemUseHand(explicitItemUseHandAllowed, interactionHand);
-                                    InventorySlotReference itemSource = this.isMainThreadInputEnabled() ? this.inventory.captureHeldItem() : null;
+                                    InventorySlotReference itemSource = this.captureAirUseSource(item);
                                     long itemSourceEpoch = itemSource == null ? 0 : this.getMovementEpoch();
+                                    long itemUseSequence = this.getActionSequence();
                                     PlayerInteractEvent interactEvent = new PlayerInteractEvent(this, item, directionVector, face, PlayerInteractEvent.Action.RIGHT_CLICK_AIR);
                                     if (isSpectator()) {
                                         interactEvent.setCancelled();
                                     }
                                     this.server.getPluginManager().callEvent(interactEvent);
                                     if (interactEvent.isCancelled()
-                                            || itemSource != null && !this.canStartItemUse(itemSource, itemSourceEpoch)) {
+                                            || itemSource != null && !this.canStartItemUse(itemSource, itemSourceEpoch)
+                                            || this.tracksConsumption(item) && this.getActionSequence() != itemUseSequence) {
+                                        if (this.getActionSequence() == itemUseSequence) {
+                                            this.cancelConsumption();
+                                        }
                                         if (itemSource == null) {
                                             this.inventory.sendHeldItem(this);
                                         } else {
@@ -3993,6 +3999,9 @@ public class SynapsePlayer116100 extends SynapsePlayer116 {
                                     boolean explicitShieldUse = JavaItemUseRouting.supportsExplicitShieldUse(explicitItemUseHandAllowed, item.getId());
                                     boolean itemAccepted = item.onClickAir(this, directionVector) || explicitShieldUse;
                                     if (itemAccepted) {
+                                        if (this.handleActiveConsumption(item)) {
+                                            break packetswitch;
+                                        }
                                         if (this.isSurvivalLike()) {
                                             if (itemSource == null) {
                                                 this.inventory.setItemInHand(item);
