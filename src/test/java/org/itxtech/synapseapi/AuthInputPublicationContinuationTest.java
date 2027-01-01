@@ -3,6 +3,7 @@ package org.itxtech.synapseapi;
 import cn.nukkit.Server;
 import cn.nukkit.event.player.PlayerJumpEvent;
 import cn.nukkit.event.player.PlayerToggleSprintEvent;
+import cn.nukkit.level.Level;
 import cn.nukkit.network.protocol.ProtocolInfo;
 import cn.nukkit.plugin.PluginManager;
 import cn.nukkit.utils.LoginChainData;
@@ -84,7 +85,11 @@ class AuthInputPublicationContinuationTest {
 
     static class ProbePlayer extends SynapsePlayer116 {
         ProbePlayer() { super(null, null, 1L, new InetSocketAddress("127.0.0.1", 19132)); }
-        void configure(Server server) { this.server = server; this.isSynapseLogin = true; }
+        void configure(Server server) {
+            this.server = server;
+            this.level = mock(Level.class); // Open space for the publication scenarios.
+            this.isSynapseLogin = true;
+        }
         @Override protected float getBaseOffset() { return 0; }
     }
 }
